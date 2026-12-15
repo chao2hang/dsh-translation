@@ -22,22 +22,21 @@ DeepSeek Harness（DSH）桌面端的独立翻译插件：在 DSH 里听会议�
 
 ## 安装
 
-### 方式一：从 DSH 插件管理器安装
+### 从 DSH 插件管理器安装
 
-1. 在 DSH 插件管理器中添加本仓库（或发布后的包名 `dsh-translation`）。
-2. **不要同时启用旧的 `@local/translator` 和本插件**；两者注册相同的服务和客户端名称，会冲突。请先在 profile 中停用旧插件。
-3. 完整重启 DSH 桌面端。
-4. 在面板的“翻译接口”设置里填写 API 地址、模型和 API Key，或切换到有道后端。
+仓库已包含构建好的 `client.js`，不需要先发布到 npm，也不需要运行构建命令。在 DSH 插件管理器中选择从 GitHub 安装，填写：
 
-如果从源码目录手动链接安装，请确认 `~/.dsh/profiles/desktop/package.json` 中同时存在该插件的 `link:` 依赖和 `dsh.profile.bundles` 条目，然后重启桌面端。不要编辑 profile 的 `cordis.yml`。
-
-### 方式二：发布到 npm（维护者）
-
-```bash
-npm publish
+```text
+github:chao2hang/dsh-translation
 ```
 
-发布前请确认 npm 包名 `dsh-translation` 仍归本项目所有。安装包已包含构建好的 `client.js`，终端用户不需要运行构建命令。
+也可以填写仓库地址 `https://github.com/chao2hang/dsh-translation`。
+
+1. **不要同时启用旧的 `@local/translator` 和本插件**；两者注册相同的服务和客户端名称，会冲突。请先在 profile 中停用旧插件。
+2. 完整重启 DSH 桌面端。
+3. 在面板的“翻译接口”设置里填写 API 地址、模型和 API Key，或切换到有道后端。
+
+如果从源码目录手动链接安装，请确认 `~/.dsh/profiles/desktop/package.json` 中同时存在该插件的 `link:` 依赖和 `dsh.profile.bundles` 条目，然后重启桌面端。不要编辑 profile 的 `cordis.yml`。
 
 ## 本地语音识别模型
 
