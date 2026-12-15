@@ -1,0 +1,10 @@
+node_modules/
+playwright-report/
+test-results/
+
+.tmp/
+screenshots/
+.playwright-cli/
+*.log
+__pycache__/
+*.pyc

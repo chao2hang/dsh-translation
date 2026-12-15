@@ -1,0 +1,258 @@
+# PCB/CAM
+Genesis 2000
+InCAM
+InCAM Pro
+InPlan
+InStack
+Frontline PCB Solutions
+Orbotech
+KLA
+Valor NPI
+Siemens EDA
+Mentor Graphics
+Ucamco
+UcamX
+CAM350
+DownStream Technologies
+Altium Designer
+Cadence Allegro
+OrCAD
+Zuken CR-8000
+KiCad
+Gerber
+ODB++
+IPC-2581
+IPC-A-600
+IPC-6012
+DFM
+DFA
+DFT
+CAM
+CAD
+AOI
+AVI
+AXI
+LDI
+HDI
+FPC
+Rigid-Flex
+IC Substrate
+ENIG
+OSP
+HASL
+SMT
+# 企业应用
+MES
+ERP
+PLM
+QMS
+WMS
+EAP
+SCADA
+SAP S/4HANA
+Kingdee
+Yonyou
+Digiwin
+# 基础设施
+Dell PowerEdge
+HPE ProLiant
+Lenovo ThinkSystem
+Supermicro
+Inspur
+Huawei FusionServer
+VMware vSphere
+VMware ESXi
+VMware vCenter
+VMware vSAN
+VMware NSX
+Proxmox VE
+Nutanix
+Sangfor HCI
+Hyper-V
+KVM
+OpenStack
+Docker
+Kubernetes
+Rancher
+Red Hat Enterprise Linux
+CentOS
+Rocky Linux
+Ubuntu Server
+Debian
+SUSE Linux Enterprise
+Windows Server
+Active Directory
+Microsoft Entra ID
+Group Policy
+LDAP
+LDAPS
+DNS
+DHCP
+NTP
+KMS
+WSUS
+SCCM
+Microsoft Intune
+NetApp
+Synology
+Dell PowerStore
+Huawei OceanStor
+SAN
+NAS
+iSCSI
+Fibre Channel
+RAID
+NVMe
+Veeam Backup & Replication
+Veritas NetBackup
+Commvault
+# 网络与运维
+Cisco
+Aruba
+H3C
+Ruijie
+Juniper
+Fortinet
+FortiGate
+Palo Alto Networks
+Check Point
+F5 BIG-IP
+Sangfor
+VLAN
+VXLAN
+BGP
+OSPF
+SD-WAN
+MPLS
+IPsec VPN
+SSL VPN
+Nginx
+HAProxy
+Zabbix
+Prometheus
+Grafana
+SolarWinds
+PRTG
+Ansible
+Terraform
+Jenkins
+GitLab
+# 数据库与中间件
+Oracle Database
+Oracle RAC
+Oracle Data Guard
+Microsoft SQL Server
+SQL Server Always On
+MySQL
+MariaDB
+PostgreSQL
+MongoDB
+Redis
+Elasticsearch
+ClickHouse
+OceanBase
+TiDB
+Dameng
+KingbaseES
+Apache Kafka
+RabbitMQ
+RocketMQ
+Apache Tomcat
+Oracle WebLogic
+JBoss
+IBM WebSphere
+# 合规审计
+ISO/IEC 27001
+ISO 27001
+ISO/IEC 27002
+ISO/IEC 27701
+ISMS
+Statement of Applicability
+Risk Assessment
+Risk Treatment Plan
+Internal Audit
+External Audit
+Surveillance Audit
+Nonconformity
+Corrective Action
+Preventive Action
+Asset Inventory
+Access Control
+Role-Based Access Control
+Principle of Least Privilege
+Segregation of Duties
+Business Continuity Plan
+Disaster Recovery Plan
+RTO
+RPO
+Incident Response
+Vulnerability Assessment
+Penetration Testing
+# 网络与安全
+Zero Trust
+MFA
+SSO
+PAM
+IAM
+SIEM
+SOC
+SOAR
+EDR
+XDR
+NDR
+WAF
+IPS
+IDS
+DLP
+CASB
+NAC
+PKI
+SSL/TLS
+AES-256
+RSA
+SHA-256
+CrowdStrike Falcon
+SentinelOne
+Microsoft Defender
+Trend Micro
+Symantec
+Splunk
+IBM QRadar
+Nessus
+Qualys
+CyberArk
+Okta
+GDPR
+TISAX
+SOC 2
+PCI DSS
+CVE
+CVSS
+OWASP
+# IT 服务管理
+Microsoft 365
+Microsoft Teams
+SharePoint
+Exchange Online
+ServiceNow
+Jira Service Management
+Confluence
+ITIL
+ITSM
+CMDB
+SLA
+OLA
+KPI
+Change Management
+Problem Management
+Patch Management
+High Availability
+Load Balancing
+Failover
+Single Point of Failure
+Root Cause Analysis
+Proof of Concept
+UAT
+Go-Live
+Cutover
+Rollback

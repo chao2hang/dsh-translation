@@ -1,0 +1,11 @@
+# Keep every text file LF in the index and in the working tree so that
+# Windows editors cannot turn whole files into "modified" noise.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

@@ -1,0 +1,86 @@
+{
+  "name": "dsh-translation",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Meeting translation for DeepSeek Harness: live captions from local audio, translated per sentence through a custom API or Youdao.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chao2hang/dsh-translation.git"
+  },
+  "homepage": "https://github.com/chao2hang/dsh-translation#readme",
+  "bugs": {
+    "url": "https://github.com/chao2hang/dsh-translation/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "translation",
+    "meeting",
+    "speech-to-text"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "translation-guards.mjs",
+    "youdao.mjs",
+    "stream_worker.py",
+    "english_asr.py",
+    "sensevoice_asr.py",
+    "bench_english.py",
+    "import-industry.mjs",
+    "setup-english.ps1",
+    "setup-sensevoice.ps1",
+    "stream-host.mjs",
+    "diagnostics.mjs",
+    "setup-stream.ps1",
+    "api-settings.mjs",
+    "glossary.mjs",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "docs",
+    "icon.svg"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:build": "node scripts/build.mjs --check",
+    "check:syntax": "node scripts/check-syntax.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "npm run check:syntax && node --check index.js && npm run check:build && node --check client.js && npm test"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-api-gateway"
+      ],
+      "external": [
+        "react",
+        "react-dom",
+        "react/jsx-runtime",
+        "zod"
+      ]
+    }
+  }
+}

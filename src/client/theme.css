@@ -1,0 +1,331 @@
+/* shared-tokens:start */
+:is(.dshp-ui-dialog, .mt-panel) {
+  --dshp-ui-control-height: 38px;
+  --dshp-ui-radius: 10px;
+  --dshp-ui-surface: var(--dsw-alias-bg-base, Canvas);
+  --dshp-ui-raised: var(--dsw-alias-bg-module-platform, var(--dshp-ui-surface));
+  --dshp-ui-text: var(--dsw-alias-label-primary, CanvasText);
+  --dshp-ui-muted: var(--dsw-alias-label-secondary, GrayText);
+  --dshp-ui-border: var(
+    --dsw-alias-border-l2,
+    color-mix(in srgb, currentColor 25%, transparent)
+  );
+  --dshp-ui-focus: var(--dsw-alias-brand-primary, Highlight);
+}
+/* Shared action states. Keep toast actions on their host-specific palette. */
+:is(.dshp-ui-dialog .dshp-ui-button, .mt-panel .mt-btn) {
+  min-height: var(--dshp-ui-control-height);
+  border-radius: var(--dshp-ui-radius);
+  border-color: var(--dshp-ui-border);
+  color: var(--dshp-ui-text);
+  background: transparent;
+}
+:is(.dshp-ui-dialog .dshp-ui-button:not(.dshp-ui-secondary), .mt-panel .mt-btn.mt-primary) {
+  color: var(--dshp-ui-surface);
+  background: var(--dshp-ui-text);
+}
+:is(.dshp-ui-dialog .dshp-ui-button, .mt-panel .mt-btn):hover:not(:disabled) { text-decoration: underline; }
+:is(.dshp-ui-dialog .dshp-ui-button, .mt-panel .mt-btn):focus-visible { outline: 2px solid var(--dshp-ui-focus); outline-offset: 2px; }
+:is(.dshp-ui-dialog .dshp-ui-button, .mt-panel .mt-btn):disabled { opacity: .5; cursor: default; }
+:is(.dshp-ui-dialog, .mt-panel) [role=tab][aria-selected=true] {
+  color: var(--dshp-ui-text); background: var(--dshp-ui-raised); border-color: currentColor; box-shadow: inset 0 -2px currentColor;
+}
+/* shared-tokens:end */
+/* Overlay/elevation tokens for this package's own surfaces. Defined outside the
+   synced shared-tokens block above so the copy of that block in
+   src/client/style.css stays byte-identical. Host aliases
+   win; the fallbacks are what an isolated browser or older host sees. */
+:is(.dshp-ui-dialog, .dshp-ui-panel, .dshp-ui-overlay, .dshp-ui-page) {
+  --dshp-ui-shadow: var(
+    --dsw-elevation-panel,
+    var(--dsw-shadow-lv3, 0 12px 32px rgb(0 0 0 / 0.08))
+  );
+  /* The scrim is ours, not a host alias: `--dsw-alias-bg-overlay` is a solid
+     surface colour in the host theme (dark: #61666b), so aliasing it painted an
+     opaque grey sheet over the whole app and the dialog looked like a detached
+     window (reproduced on the desktop). Keep a fixed translucent black and let
+     a consumer override `--dshp-ui-overlay` if it wants a tinted scrim. */
+  --dshp-ui-overlay: rgb(0 0 0 / 0.45);
+}
+.dshp-ui-dialog {
+  position: fixed;
+  z-index: 2147483001;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--dshp-ui-border);
+  border-radius: 16px;
+  background: var(--dshp-ui-surface);
+  color: var(--dshp-ui-text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: var(--dshp-ui-shadow);
+}
+.dshp-ui-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  background: var(--dshp-ui-overlay);
+}
+.dshp-ui-dialog header,
+.dshp-ui-dialog footer {
+  padding: 16px 24px;
+}
+.dshp-ui-dialog h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.dshp-ui-dialog header p {
+  margin: 4px 0 0;
+  color: var(--dshp-ui-muted);
+  overflow-wrap: anywhere;
+}
+.dshp-ui-dialog main {
+  padding: 8px 24px 20px;
+  display: grid;
+  gap: 16px;
+  overflow: auto;
+}
+.dshp-ui-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--dshp-ui-border);
+}
+.dshp-ui-field {
+  display: grid;
+  gap: 6px;
+}
+.dshp-ui-field label {
+  font-size: 13px;
+  color: var(--dshp-ui-muted);
+}
+.dshp-ui-control,
+.dshp-ui-summary {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--dshp-ui-border);
+  border-radius: 8px;
+  background: var(--dshp-ui-surface);
+  color: inherit;
+  min-height: var(--dshp-ui-control-height);
+}
+.dshp-ui-control {
+  position: relative;
+}
+.dshp-ui-control input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 38px 8px 12px;
+  outline: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+}
+.dshp-ui-chevron {
+  display: block;
+  flex: none;
+}
+/* Decoration only: the field itself is the popover trigger, so the arrow is
+   never focusable and never a hit target. It is overlaid on the input instead of
+   taking a flex column, so clicking the arrow still opens the list through the
+   trigger underneath instead of landing on a dead 36px strip. */
+.dshp-ui-chevron-affix {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  pointer-events: none;
+}
+.dshp-ui-control[data-open="true"] .dshp-ui-chevron,
+.dshp-ui-summary[data-state="open"] > .dshp-ui-chevron,
+.dshp-ui-dialog [data-state="open"] > .dshp-ui-chevron {
+  transform: rotate(180deg);
+}
+.dshp-ui-summary {
+  justify-content: space-between;
+  padding: 6px 10.5px 6px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+.dshp-ui-control:focus-within,
+.dshp-ui-dialog button:focus-visible {
+  outline: 2px solid var(--dshp-ui-focus);
+  outline-offset: 2px;
+}
+.dshp-ui-panel {
+  box-sizing: border-box;
+  padding: 4px;
+  border: 1px solid var(--dshp-ui-border);
+  background: var(--dshp-ui-raised);
+  color: var(--dshp-ui-text);
+  border-radius: 8px;
+  width: var(--radix-popover-trigger-width);
+  max-height: min(240px, var(--radix-popover-content-available-height));
+  overflow: auto;
+  box-shadow: var(--dshp-ui-shadow);
+}
+.dshp-ui-panel [role="option"],
+.dshp-ui-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.dshp-ui-panel [role="option"] small {
+  margin-left: auto;
+  color: var(--dshp-ui-muted);
+}
+.dshp-ui-panel [role="option"]:is(:hover, [data-active="true"]),
+.dshp-ui-check:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.dshp-ui-panel [aria-selected="true"]:before {
+  content: "✓";
+}
+.dshp-ui-check {
+  width: 100%;
+  text-align: start;
+}
+.dshp-ui-check > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--dshp-ui-border);
+  border-radius: 5px;
+  box-sizing: border-box;
+}
+.dshp-ui-check-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
+.dshp-ui-check[data-state="checked"] > span {
+  background: var(--dshp-ui-text);
+  border-color: var(--dshp-ui-text);
+  color: var(--dshp-ui-surface);
+}
+.dshp-ui-switch[data-state="checked"] {
+  background: var(--dshp-ui-text);
+  color: var(--dshp-ui-surface);
+}
+.dshp-ui-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dshp-ui-switch {
+  width: 36px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--dshp-ui-border);
+  border-radius: 20px;
+  background: var(--dshp-ui-raised);
+}
+.dshp-ui-switch span {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--dshp-ui-muted);
+}
+.dshp-ui-switch[data-state="checked"] span {
+  transform: translateX(13px);
+  background: var(--dshp-ui-surface);
+}
+.dshp-ui-button {
+  border: 1px solid var(--dshp-ui-border);
+  padding: 8px 16px;
+  cursor: pointer;
+}
+.dshp-ui-dialog [role="alert"] {
+  color: var(--dsw-alias-state-error-primary, var(--dshp-ui-text));
+}
+.dshp-ui-dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Host model-menu entry (consumed by model-menu-settings). Moved here verbatim
+   from model-menu-settings/src/client/index.tsx so the shared sheet owns it. */
+.dshp-model-settings-entry { box-sizing:border-box; display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:100%; height:34px; padding:0 8px; border:0; border-radius:var(--dsw-radius-md); background:transparent; color:var(--dsw-alias-label-primary); font-size:13px; line-height:20px; text-align:start; cursor:pointer; }
+.dshp-model-settings-entry svg { width:12px; height:12px; flex:none; color:var(--dsw-alias-menu-icon); }
+.dshp-model-settings-entry:not(:disabled):is(:focus-visible,:active) { background:var(--dsw-alias-interactive-bg-hover); }
+@media (hover:hover) { .dshp-model-settings-entry:not(:disabled):hover { background:var(--dsw-alias-interactive-bg-hover); } }
+.dshp-model-settings-entry:disabled { color:var(--dsw-alias-label-dimmed); cursor:default; }
+
+/* Page layer (docs/PLUGIN_DESIGN.md). Outside the synced block on purpose. */
+:is(.dshp-ui-page, .na-page, .na-palette, .dshp-ui-dialog:has(.na-palette)) {
+  --dshp-ui-space-1: 4px; --dshp-ui-space-2: 8px; --dshp-ui-space-3: 12px;
+  --dshp-ui-space-4: 16px; --dshp-ui-space-5: 24px; --dshp-ui-space-6: 32px;
+  --dshp-ui-surface: var(--dsw-alias-bg-base, Canvas);
+  --dshp-ui-raised: var(--dsw-alias-bg-module-platform, color-mix(in srgb, CanvasText 5%, var(--dshp-ui-surface)));
+  --dshp-ui-text: var(--dsw-alias-label-primary, CanvasText);
+  --dshp-ui-muted: var(--dsw-alias-label-secondary, color-mix(in srgb, var(--dshp-ui-text) 68%, var(--dshp-ui-surface)));
+  --dshp-ui-faint: var(--dsw-alias-label-tertiary, color-mix(in srgb, var(--dshp-ui-text) 52%, var(--dshp-ui-surface)));
+  --dshp-ui-border: var(--dsw-alias-border-l2, color-mix(in srgb, var(--dshp-ui-text) 15%, var(--dshp-ui-surface)));
+  --dshp-ui-border-strong: var(--dsw-alias-border-l4, color-mix(in srgb, var(--dshp-ui-text) 30%, var(--dshp-ui-surface)));
+  --dshp-ui-ok: var(--dsw-alias-state-success-primary, #177a48);
+  --dshp-ui-warn: var(--dsw-alias-state-warn-primary, #9a6400);
+  --dshp-ui-danger: var(--dsw-alias-state-error-primary, #b3261e);
+  --dshp-ui-focus: var(--dsw-alias-brand-primary, Highlight);
+}
+.dshp-ui-page {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--dshp-ui-space-2) var(--dshp-ui-space-1);
+  color: var(--dshp-ui-text);
+  font-size: inherit;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: var(--dshp-ui-space-5);
+}
+.dshp-ui-section h2 { margin: 0; font-size: 14px; line-height: 1.45; font-weight: 600; }
+.dshp-ui-section > p { margin: var(--dshp-ui-space-1) 0 0; font-size: 13px; color: var(--dshp-ui-muted); }
+.dshp-ui-rows { margin-top: var(--dshp-ui-space-3); }
+.dshp-ui-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--dshp-ui-space-3); padding: var(--dshp-ui-space-3) 0;
+  border-bottom: 1px solid var(--dshp-ui-border);
+}
+.dshp-ui-row:last-child { border-bottom: 0; }
+.dshp-ui-row-text { flex: 1 1 12ch; min-width: 0; }
+.dshp-ui-row-label { font-weight: 500; }
+.dshp-ui-row-value { margin-top: 2px; font-size: 13px; color: var(--dshp-ui-muted); }
+.dshp-ui-row-action { flex: none; }
+.dshp-ui-page .dshp-ui-button {
+  min-height: 32px; padding: 4px 12px; white-space: nowrap; font: inherit;
+  color: var(--dshp-ui-text); background: transparent;
+  border: 1px solid var(--dshp-ui-border); border-radius: 8px; cursor: pointer;
+}
+.dshp-ui-page .dshp-ui-button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); }
+.dshp-ui-page .dshp-ui-button:focus-visible { outline: 2px solid var(--dshp-ui-focus); outline-offset: 2px; }
+.dshp-ui-page .dshp-ui-button:disabled { opacity: .5; cursor: default; }
+.dshp-ui-status { display: flex; gap: var(--dshp-ui-space-2); align-items: baseline; margin: 0; font-size: 13px; color: var(--dshp-ui-muted); }
+.dshp-ui-status[data-tone="ok"] { color: var(--dshp-ui-ok); }
+.dshp-ui-status[data-tone="warn"] { color: var(--dshp-ui-warn); }
+.dshp-ui-status[data-tone="danger"] { color: var(--dshp-ui-danger); }
+.dshp-ui-status:empty { display: none; }
+.dshp-ui-status-icon { flex: none; width: 1.2em; text-align: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .dshp-ui-check > span { transition: background 120ms, border-color 120ms; }
+  .dshp-ui-page .dshp-ui-button { transition: background 120ms; }
+}

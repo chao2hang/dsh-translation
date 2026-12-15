@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Translator",
+    "description": "Translate typed text or transcribe and translate meeting speech in real time through a custom API and glossary.",
+    "detail": "docs/DETAIL.md"
+  }
+}

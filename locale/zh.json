@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "翻译",
+    "description": "支持文本输入翻译与实时会议语音识别翻译，调用自定义 API 与术语词库。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}
