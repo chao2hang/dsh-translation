@@ -60,7 +60,8 @@ export class StreamingHost {
     // Youdao streams through its own realtime socket: no local model, one audio source, no preview.
     const live=engine==='youdao';
     if(live&&preview) throw Error('有道识别不支持试听电平');
-    if(!preview&&!live){
+    // Injected workers are transport fakes; model readiness only applies to the real worker.
+    if(!preview&&!live&&!this.spawnWorker){
       const english=md==='english'||(md==='auto'&&lang==='en');
       const sense=md==='sensevoice'||(md==='auto'&&lang==='auto');
       if(english&&(!existsSync(join(root,'eval-models','whisper','model.bin'))||!existsSync(join(root,'eval-models','vosk-model-small-en-us-0.15','am','final.mdl')))) throw Error('本机英文识别模型不完整，请运行 setup-english.ps1');
