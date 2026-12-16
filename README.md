@@ -39,6 +39,30 @@ github:chao2hang/dsh-translation
 
 如果从源码目录手动链接安装，请确认 `~/.dsh/profiles/desktop/package.json` 中同时存在该插件的 `link:` 依赖和 `dsh.profile.bundles` 条目，然后重启桌面端。不要编辑 profile 的 `cordis.yml`。
 
+### 通过自定义插件索引检查更新
+
+仓库根目录的 `index.json` 是 DSH 自定义插件索引（格式 1）。推送 `v*` tag 后，GitHub Actions 会运行 `scripts/build-market-index.mjs`，根据匹配的 `v<package.json version>` tag 自动重建并提交 `index.json`。不需要发布到 npm。
+
+要启用更新提示：
+
+1. 安装时必须固定到完整 40 位 commit（DSH 只把这种 Git 安装识别为可更新）：
+
+   ```text
+   github:chao2hang/dsh-translation#224877734f33f2429c251e9b2c607eaa2d2a81a0
+   ```
+
+   如果之前是按分支安装的，请先卸载并重新安装一次到这个完整 commit。
+2. 在 DSH 中打开 **插件 → 实验性插件 → 自定义插件索引**，然后进入 **Discover**，添加索引地址：
+
+   ```text
+   https://github.com/chao2hang/dsh-translation
+   ```
+
+   这是 Git 仓库地址，DSH 会读取默认分支根目录的 `index.json`。私有仓库需要 DSH Host 所在的 Windows 用户具备该仓库的 Git 访问权限。
+3. 之后发布新 tag 时，**Discover** 会显示 **Update**。点击更新后按提示重启 DSH。
+
+更新需要用户手动点击，不会在后台静默安装。新增 tag 时也可在本地执行 `node scripts/build-market-index.mjs` 手动重建索引。
+
 ## 界面与主题
 
 - 顶部工具栏左侧是 **输入翻译 / 会议翻译** 页签，右侧是设置入口；文本与会议不共用同一套工具栏。
@@ -100,7 +124,8 @@ english_asr.py / sensevoice_asr.py
 setup-*.ps1            由插件自动调用的 Python 环境与模型安装脚本
 docs/                  详细设计、流式链路和 API Key 存储说明
 tests/                 Node 单元测试
-scripts/               构建与语法检查脚本
+scripts/               构建、语法检查与插件索引生成脚本
+index.json             自定义插件索引（Discover 更新源）
 ```
 
 ## 验证边界
