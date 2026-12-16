@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createCipheriv, createHash, randomBytes} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {createServer as createTcpServer} from 'node:net';
-import {md5, parseEvents, pointSigned, readClientCredentials, realtimeLanguage, signedParams, upstreamText} from '../youdao.mjs';
+import {classicSignedParams, decodeClassicPayload, decryptCookieValue, md5, parseClassicTranslation, parseEvents, pointSigned, readClientCredentials, readCookieHeader, realtimeLanguage, scanLocalStorageJson, scanLocalStorageToken, signedParams, sqliteTableRows, upstreamText} from '../youdao.mjs';
 
 test('signatures keep the two Youdao schemes apart', () => {
   // luna (translate_llm) signs every non-empty field, so pointParam lists the given fields plus key.
@@ -82,4 +84,91 @@ test('a stuck client window cannot hold the credential read past its budget', as
     silent.closeAllConnections?.();
     await new Promise(resolve => silent.close(resolve));
   }
+});
+
+test('the on-disk fallback parses the client cookie store without a sqlite dependency', async () => {
+  const key = Buffer.from([...Array(32).keys()]);
+  const bytes = await readFile(new URL('./fixtures/cookies.sqlite', import.meta.url));
+  const table = sqliteTableRows(bytes, 'cookies');
+  assert.ok(table, 'the fixture must parse as a sqlite cookies table');
+  assert.deepEqual(table.columns, ['creation_utc', 'host_key', 'top_frame_site_key', 'name', 'value', 'encrypted_value', 'is_persistent']);
+  assert.equal(table.rows.length, 307);
+  assert.equal(sqliteTableRows(bytes, 'missing'), null);
+
+  const header = readCookieHeader(bytes, key);
+  // The broad `.youdao.com` cookie wins over the host-specific duplicate, foreign domains are
+  // dropped, and both the encrypted blob stored across an overflow chain and the plain-text
+  // column come back in one piece.
+  assert.equal(header.split('; ')[0], 'DICT_SESS=sess-value');
+  assert.ok(header.includes('DICT_LOGIN=login-value'));
+  assert.ok(header.includes('utid=utid-value'));
+  assert.ok(header.includes('PLAINKEY=plain-value'));
+  assert.ok(header.includes(`BIGKEY=${'x'.repeat(9000)}`));
+  assert.ok(!header.includes('narrow-sess'));
+  assert.ok(!header.includes('nope'));
+});
+
+test('decryptCookieValue only accepts intact v10/v11 blobs', () => {
+  const key = randomBytes(32);
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce);
+  const blob = Buffer.concat([
+    Buffer.from('v10', 'latin1'), nonce,
+    cipher.update('DICT_SESS=abc'), cipher.final(), cipher.getAuthTag(),
+  ]);
+  assert.equal(decryptCookieValue(key, blob), 'DICT_SESS=abc');
+  assert.equal(decryptCookieValue(key, Buffer.concat([blob, Buffer.from('!')])), '');
+  assert.equal(decryptCookieValue(key, Buffer.from('plain-cookie-store')), '');
+  assert.equal(decryptCookieValue(key, Buffer.alloc(0)), '');
+});
+
+test('scanLocalStorageToken finds the token inside leveldb framing, newest file first', () => {
+  const current = 'cc5690773cda4b2dae3b697dafb039e1';
+  const stale = '0123456789abcdef0123456789abcdef';
+  // The bytes between the key and the value are leveldb record framing and can themselves be
+  // hex, so the scan must lock onto the 32-char run instead of the first hex byte it sees.
+  const record = (token) => Buffer.concat([
+    Buffer.from([0x21, 0x00]), Buffer.from('ydtoken'),
+    Buffer.from([0x01, 0x0c, 0x0d, 0x31, 0xf0, 0x4f]), Buffer.from(token),
+    Buffer.from([0x01, 0x32, 0xab, 0x4f]), Buffer.from('https://shared.youdao.com'),
+  ]);
+  const files = [{name: 'b.ldb', bytes: record(current)}, {name: 'a.log', bytes: record(stale)}];
+  assert.equal(scanLocalStorageToken(files), current);
+  assert.equal(scanLocalStorageToken([{name: 'a.log', bytes: record(stale)}]), stale);
+  assert.equal(scanLocalStorageToken([{name: 'a.log', bytes: Buffer.from('no token here')}]), '');
+});
+
+test('scanLocalStorageJson returns the newest parsable value for a localStorage key', () => {
+  const files = [
+    {name: 'b.ldb', bytes: Buffer.concat([Buffer.from('\x00\x01desk-dict_vipInfo.\x01{"isSVip":true,"isVip":false,"expire":false}')])},
+    {name: 'a.log', bytes: Buffer.concat([Buffer.from('\x00\x01desk-dict_vipInfo.\x01{"isSVip":false,"isVip":true}')])},
+  ];
+  assert.equal(JSON.parse(scanLocalStorageJson(files, 'desk-dict_vipInfo')).isSVip, true);
+  const interleaved = Buffer.from('desk-dict_vipInfo\x00{"isVip":false,"isS\x19\x0f\x30}\x00\x01desk-dict_vipInfo.\x01{"isSVip":false,"isVip":false,"expire":false}');
+  assert.equal(JSON.parse(scanLocalStorageJson([{name: 'c.ldb', bytes: interleaved}], 'desk-dict_vipInfo')).expire, false);
+  assert.equal(scanLocalStorageJson([{name: 'c.ldb', bytes: Buffer.alloc(0)}], 'desk-dict_vipInfo'), '');
+});
+
+test('the classic engine signs the fixed client,mysticTime,product block', () => {
+  const params = classicSignedParams('k', 1700000000000);
+  assert.equal(params.sign, md5('client=fanyideskweb&mysticTime=1700000000000&product=webfanyi&key=k'));
+  assert.equal(params.pointParam, 'client,mysticTime,product');
+  assert.equal(params.client, 'fanyideskweb');
+  assert.equal(params.product, 'webfanyi');
+});
+
+test('classic responses decrypt with md5-derived AES material and flatten to one translation', async () => {
+  const aesKey = 'ydsecret://query/key/B*RGygVywfNBwpmBaZg*WT7SIOUP2T0C9WHMZN39j^DAdaZhAnxvGcCY6VYFwnHl';
+  const aesIv = 'ydsecret://query/iv/C@lZe2YzHtZ2CYgaXKSVfsb7Y4QWHjITPPZ0nQp87fBeJ!Iv6v^6fvi2WN@bYpJ4';
+  const payload = JSON.stringify({
+    code: 0, type: 'en2zh-CHS',
+    translateResult: [[{tgt: '会议', src: 'The meeting'}, {tgt: '五分钟后开始。', src: ' will start in five minutes.'}]],
+  });
+  const cipher = createCipheriv('aes-128-cbc', createHash('md5').update(aesKey).digest(), createHash('md5').update(aesIv).digest());
+  const sealed = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()]).toString('base64');
+  assert.equal(decodeClassicPayload(sealed, aesKey, aesIv), payload);
+  assert.equal(parseClassicTranslation(payload), '会议五分钟后开始。');
+  assert.equal(decodeClassicPayload('not base64###', aesKey, aesIv), '');
+  assert.equal(parseClassicTranslation('{"code":50}'), '');
+  assert.equal(parseClassicTranslation(JSON.stringify({code: 0, translateResult: [[{tgt: '第一段'}], [{tgt: '第二段'}]]})), '第一段\n第二段');
 });

@@ -66,10 +66,13 @@
 
 有道后端的工作方式：
 
-1. 点「读取有道登录状态」时，Host 通过有道词典客户端的 CEF 调试端口（`%LOCALAPPDATA%\Yodao\DeskDict\dict.cache\DevToolsActivePort`）读取 `.youdao.com` 的 Cookie 与 `localStorage.ydtoken`，再用 `accountinfo` 接口确认账号。
-2. 凭据缓存到 `~/.dsh/translator/youdao-session.json`，翻译时向 `luna-ai.youdao.com` 的 `translate_llm` 接口换取短期密钥并签名调用；签名失败或凭据过期会用客户端里的最新凭据重试一次。
-3. 客户端没运行或没登录时，面板会显示原因；「打开有道词典」启动客户端，登录后回来再点「读取有道登录状态」。读不到调试端口时，可以手动粘贴 Cookie 与 `ydtoken`。
-4. 有道后端只翻译定稿文本，不注入术语词库和上下文提示（接口没有对应参数），术语设置只对自建接口生效。
+1. 点「读取有道登录状态」时，Host 先通过有道词典客户端的 CEF 调试端口（`%LOCALAPPDATA%\Yodao\DeskDict\dict.cache\DevToolsActivePort`）读取 `.youdao.com` 的 Cookie 与 `localStorage.ydtoken`，再用 `accountinfo` 接口确认账号。
+2. 从客户端 11.3.30 起，有道只对自家服务端白名单里的账号开放调试端口，普通安装永远不会生成 `DevToolsActivePort`。调试端口读不到时，Host 会退回读取客户端 CEF 配置目录里的同一份凭据：DPAPI 解开 `Local State` 里的主密钥，AES-GCM 解密 Cookie 数据库，再从 localStorage 的 leveldb 中扫出 `ydtoken`，全程只在本地进行。客户端运行时会独占锁定 Cookie 数据库，因此点「读取有道登录状态」按钮会自动把有道词典退出几秒、读完凭据后立即重启；翻译等自动路径不会重启客户端，只提示到设置面板点一次按钮。
+3. 凭据缓存到 `~/.dsh/translator/youdao-session.json`，翻译时向 `luna-ai.youdao.com` 的 `translate_llm` 接口换取短期密钥并签名调用；签名失败或凭据过期会用客户端里的最新凭据重试一次。
+4. 客户端没运行或没登录时，面板会显示原因；「打开有道词典」启动客户端，登录后回来再点「读取有道登录状态」。两条读取路径都失败时，还可以手动粘贴 Cookie 与 `ydtoken`。
+5. 有道后端只翻译定稿文本，不注入术语词库和上下文提示（接口没有对应参数），术语设置只对自建接口生效。
+6. 读取客户端登录状态是有上限的：有道的多个窗口会并发探测，整次读取最多 8 秒；握手卡住的窗口会被重置，不会留下半开连接。会议工具栏在有道识别剩余时长不足 1 小时时会显示「有道可用 X 分钟」。
+4. 有道后端优先走 LLM 引擎（AI 翻译），但免费账号的 LLM 每天只有少量次数；配额用尽（601 无可用次数）时自动切换到有道网页版同款经典 YNMT 引擎（无次数限制），30 分钟内不再探测 LLM 配额。两条链路都只翻译定稿文本，不注入术语词库和上下文提示（接口没有对应参数），术语设置只对自建接口生效。
 5. 读取客户端登录状态是有上限的：有道的多个窗口会并发探测，整次读取最多 8 秒；握手卡住的窗口会被重置，不会留下半开连接。会议工具栏在有道识别剩余时长不足 1 小时时会显示「有道可用 X 分钟」。
 
 面板里读写的是生效值，保存在 `~/.dsh/translator/translation-api.json`，是包含密钥的明文 JSON。存储位置、Windows 上的限制与 `TODO(security)`（DPAPI/keytar）计划见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)。

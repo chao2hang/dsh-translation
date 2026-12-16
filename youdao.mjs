@@ -9,15 +9,22 @@
  *
  * The credential file is plain JSON under ~/.dsh/translator (same storage policy as the
  * custom endpoint key, see docs/API-KEY-STORAGE.md); it never leaves this machine.
+ *
+ * Since 11.3.30 the client only opens its CEF debug port for accounts on Youdao's own
+ * server-side whitelist, so for most installs DevToolsActivePort never appears. The same
+ * cookies and ydtoken live in the client's CEF profile on disk, encrypted for this Windows
+ * account (DPAPI + AES-GCM), so reading them locally is the fallback that keeps the backend
+ * working on unlisted accounts. Nothing is sent anywhere except Youdao's own endpoints.
  */
-import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 
 export class YoudaoError extends Error {
   constructor(code, message) {
@@ -65,8 +72,26 @@ function debugPortFile() {
   return join(localAppData(), 'Yodao', 'DeskDict', 'dict.cache', 'DevToolsActivePort');
 }
 
+/** The client's CEF profile: cookie store, Local State key material and localStorage. */
+function cefProfileDir() {
+  return join(localAppData(), 'Yodao', 'DeskDict', 'dict.cache');
+}
+
+function cookieDatabase() {
+  return join(cefProfileDir(), 'Default', 'Network', 'Cookies');
+}
+
+function localStorageDir() {
+  return join(cefProfileDir(), 'Default', 'Local Storage', 'leveldb');
+}
+
 export function md5(value) {
   return createHash('md5').update(value, 'utf8').digest('hex');
+}
+
+/** Raw 16-byte md5, the form the classic engine uses as AES key and IV material. */
+function md5Raw(value) {
+  return createHash('md5').update(value, 'utf8').digest();
 }
 
 /* ---------- minimal WebSocket client (Chromium DevTools needs one; the Host may not have a global) ---------- */
@@ -290,13 +315,23 @@ async function debugTargets(port) {
   return Array.isArray(targets) ? targets.filter(target => target && target.type === 'page' && target.webSocketDebuggerUrl) : [];
 }
 
+/** True when the client answers its debug port, or at least when its process is alive. */
+async function processRunning(image) {
+  if (process.platform !== 'win32') return false;
+  try {
+    const { stdout } = await promisify(execFile)('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 4000 });
+    return stdout.includes(image);
+  } catch { return false; }
+}
+
 /** Cheap liveness probe used by the settings card. */
 export async function clientRunning() {
   try {
     const port = await debugPort();
     const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) });
-    return response.ok;
-  } catch { return false; }
+    if (response.ok) return true;
+  } catch { /* no debug port: since 11.3.30 that says nothing about the client itself */ }
+  return processRunning('YoudaoDict.exe');
 }
 
 const YOUDAO_DOMAIN = /(^|\.)youdao\.com$/;
@@ -311,6 +346,340 @@ function pickCookies(cookies) {
     if (!existing || (!String(existing.domain || '').startsWith('.') && String(cookie.domain || '').startsWith('.'))) byName.set(cookie.name, cookie);
   }
   return [...byName.values()].map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+}
+
+/* ---------- on-disk credentials (the debug port is whitelist-only since client 11.3.30) ---------- */
+
+/**
+ * Minimal read-only SQLite parser: the only database read is the client's small cookie store,
+ * which keeps a dependency-free read possible (no native sqlite, no Python). It walks table
+ * b-trees, follows overflow chains, and decodes records; indexes and free lists are ignored.
+ */
+function sqliteVarint(bytes, offset) {
+  let value = 0;
+  for (let index = 0; index < 8; index += 1) {
+    const byte = bytes[offset + index];
+    value = value * 0x80 + (byte & 0x7f);
+    if ((byte & 0x80) === 0) return { value, next: offset + index + 1 };
+  }
+  return { value: value * 0x100 + bytes[offset + 8], next: offset + 9 };
+}
+
+function sqliteSerialValue(bytes, offset, type) {
+  if (type === 0) return { value: null, next: offset };
+  if (type >= 1 && type <= 6) {
+    // Type 6 is a 64-bit integer: readUIntBE caps at 6 bytes, so it goes through BigInt.
+    if (type === 6) return { value: Number(bytes.readBigUInt64BE(offset, 8)), next: offset + 8 };
+    const size = [1, 2, 3, 4, 6][type - 1];
+    return { value: bytes.readUIntBE(offset, size), next: offset + size };
+  }
+  if (type === 7) return { value: bytes.readDoubleBE(offset), next: offset + 8 };
+  if (type === 8) return { value: 0, next: offset };
+  if (type === 9) return { value: 1, next: offset };
+  if (type >= 12) {
+    const size = type % 2 === 0 ? (type - 12) / 2 : (type - 13) / 2;
+    const raw = bytes.subarray(offset, offset + size);
+    return { value: type % 2 === 0 ? Buffer.from(raw) : raw.toString('utf8'), next: offset + size };
+  }
+  return { value: null, next: offset };
+}
+
+function sqliteRecord(bytes, offset) {
+  const header = sqliteVarint(bytes, offset);
+  const body = offset + header.value;
+  const types = [];
+  let cursor = header.next;
+  while (cursor < body) {
+    const next = sqliteVarint(bytes, cursor);
+    types.push(next.value);
+    cursor = next.next;
+  }
+  const values = [];
+  let position = body;
+  for (const type of types) {
+    const decoded = sqliteSerialValue(bytes, position, type);
+    values.push(decoded.value);
+    position = decoded.next;
+  }
+  return values;
+}
+
+function sqlitePayload(bytes, start, size, pageSize, usable) {
+  const maxLocal = usable - 35;
+  if (size <= maxLocal) return sqliteRecord(bytes, start);
+  // A payload larger than one page continues on an overflow chain: four bytes of next-page
+  // number followed by data, repeated on every page until the record is complete.
+  const minLocal = Math.floor(((usable - 12) * 32) / 255) - 23;
+  let local = minLocal + (size - minLocal) % (usable - 4);
+  if (local > maxLocal) local = minLocal;
+  const parts = [bytes.subarray(start, start + local)];
+  let remaining = size - local;
+  let page = bytes.readUInt32BE(start + local);
+  const seen = new Set();
+  while (page && remaining > 0 && !seen.has(page) && seen.size < 64) {
+    seen.add(page);
+    const overflow = (page - 1) * pageSize;
+    const take = Math.min(remaining, usable - 4);
+    parts.push(bytes.subarray(overflow + 4, overflow + 4 + take));
+    remaining -= take;
+    page = bytes.readUInt32BE(overflow);
+  }
+  return sqliteRecord(Buffer.concat(parts), 0);
+}
+
+function sqliteWalkTable(bytes, pageNumber, pageSize, usable, rows) {
+  const base = (pageNumber - 1) * pageSize;
+  if (base < 0 || base >= bytes.length) return;
+  const headerOffset = pageNumber === 1 ? base + 100 : base;
+  const type = bytes[headerOffset];
+  const cellCount = bytes.readUInt16BE(headerOffset + 3);
+  if (type === 0x05) {
+    for (let index = 0; index < cellCount; index += 1) {
+      const cell = base + bytes.readUInt16BE(headerOffset + 12 + index * 2);
+      sqliteWalkTable(bytes, bytes.readUInt32BE(cell), pageSize, usable, rows);
+    }
+    sqliteWalkTable(bytes, bytes.readUInt32BE(headerOffset + 8), pageSize, usable, rows);
+    return;
+  }
+  if (type !== 0x0d) return;
+  for (let index = 0; index < cellCount; index += 1) {
+    const cell = base + bytes.readUInt16BE(headerOffset + 8 + index * 2);
+    const size = sqliteVarint(bytes, cell);
+    const rowid = sqliteVarint(bytes, size.next);
+    // One undecodable cell (a torn page at the tail, an unexpected record) must not take
+    // the whole database down: skip it and keep the rows that do decode.
+    try { rows.push(sqlitePayload(bytes, rowid.next, size.value, pageSize, usable)); }
+    catch {}
+  }
+}
+
+function sqliteCreateColumns(sql) {
+  const open = sql.indexOf('(');
+  const close = sql.lastIndexOf(')');
+  if (open < 0 || close <= open) return null;
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const character of sql.slice(open + 1, close)) {
+    if (character === '(') depth += 1;
+    if (character === ')' && depth > 0) depth -= 1;
+    if (character === ',' && depth === 0) { parts.push(current); current = ''; } else current += character;
+  }
+  parts.push(current);
+  const columns = [];
+  for (const part of parts) {
+    const name = part.trim().split(/[\s(]/)[0] || '';
+    if (!name || /^(primary|unique|check|foreign|constraint)$/i.test(name)) continue;
+    columns.push(name.replace(/^["`\[]|["`\]]$/g, ''));
+  }
+  return columns.length ? columns : null;
+}
+
+/** Rows of one table as `{columns, rows}`, or null when the file is not the expected database. */
+export function sqliteTableRows(bytes, tableName) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 100 || bytes.subarray(0, 16).toString('latin1') !== 'SQLite format 3\0') return null;
+  const declared = bytes.readUInt16BE(16);
+  const pageSize = declared === 1 ? 65536 : declared;
+  if (![512, 1024, 2048, 4096, 8192, 16384, 32768, 65536].includes(pageSize)) return null;
+  const usable = pageSize - bytes[20];
+  const master = [];
+  sqliteWalkTable(bytes, 1, pageSize, usable, master);
+  const entry = master.find(row => row[0] === 'table' && row[1] === tableName);
+  if (!entry) return null;
+  const columns = sqliteCreateColumns(String(entry[4] ?? ''));
+  if (!columns) return null;
+  const rows = [];
+  sqliteWalkTable(bytes, entry[3], pageSize, usable, rows);
+  return { columns, rows };
+}
+
+/** Decrypt one Chromium `v10`/`v11` cookie blob (AES-256-GCM, nonce after the prefix). */
+export function decryptCookieValue(key, blob) {
+  if (!Buffer.isBuffer(blob) || blob.length < 32) return '';
+  const prefix = blob.subarray(0, 3).toString('latin1');
+  if (prefix !== 'v10' && prefix !== 'v11') return '';
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, blob.subarray(3, 15));
+    decipher.setAuthTag(blob.subarray(blob.length - 16));
+    return Buffer.concat([decipher.update(blob.subarray(15, blob.length - 16)), decipher.final()]).toString('utf8');
+  } catch { return ''; }
+}
+
+/** Cookie header for `.youdao.com` rebuilt from the client's cookie database; '' when unreadable. */
+export function readCookieHeader(bytes, key) {
+  const table = sqliteTableRows(bytes, 'cookies');
+  if (!table) return '';
+  const column = name => table.columns.indexOf(name);
+  if (column('host_key') < 0 || column('name') < 0) return '';
+  const cookies = [];
+  for (const row of table.rows) {
+    const domain = String(row[column('host_key')] ?? '');
+    const name = String(row[column('name')] ?? '');
+    if (!domain || !name || !YOUDAO_DOMAIN.test(domain)) continue;
+    const encrypted = Buffer.isBuffer(row[column('encrypted_value')]) ? row[column('encrypted_value')] : null;
+    const value = encrypted ? decryptCookieValue(key, encrypted) : '';
+    const stored = typeof row[column('value')] === 'string' ? row[column('value')] : '';
+    const final = value || stored;
+    if (final) cookies.push({ domain, name, value: final });
+  }
+  return pickCookies(cookies);
+}
+
+/** Decrypt the DPAPI-wrapped CEF master key with this account's own protection scope. */
+async function unprotectDpapi(blob) {
+  if (process.platform !== 'win32') throw new YoudaoError('yd-disk', '只能在 Windows 上读取有道词典的本地登录数据');
+  const script = 'Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String(\''
+    + blob.toString('base64') + '\'), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))';
+  try {
+    const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000 });
+    const key = Buffer.from(stdout.trim(), 'base64');
+    if (key.length !== 32) throw new Error('unexpected key length');
+    return key;
+  } catch {
+    throw new YoudaoError('yd-disk', '无法解密有道词典的本地凭据，请重启有道词典后重试');
+  }
+}
+
+/**
+ * Chromium keeps localStorage in a leveldb whose records carry a few framing bytes between
+ * the key and the value, so a literal scan is more reliable than parsing the store. The files
+ * must be ordered newest-first; the newest readable record wins.
+ */
+export function scanLocalStorageToken(files, key = 'ydtoken') {
+  for (const file of files) {
+    const bytes = file.bytes;
+    let index = bytes.indexOf(key, 0, 'latin1');
+    let found = '';
+    while (index >= 0) {
+      const window = bytes.subarray(index + key.length, index + key.length + 80);
+      const runs = [];
+      let run = '';
+      for (const byte of window) {
+        const character = String.fromCharCode(byte);
+        const hex = (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+        if (hex) run += character;
+        else if (run) { runs.push(run); run = ''; }
+      }
+      if (run) runs.push(run);
+      // The token is a 32-char hex string; the framing bytes in front of it can themselves be
+      // hex, so the exact-length run is preferred over the longest one.
+      const candidate = runs.find(part => part.length === 32)
+        || runs.filter(part => part.length >= 16).sort((left, right) => right.length - left.length)[0]
+        || '';
+      if (candidate) found = candidate;
+      index = bytes.indexOf(key, index + 1, 'latin1');
+    }
+    if (found) return found;
+  }
+  return '';
+}
+
+/** The newest JSON value stored next to `key` in localStorage, validated by parsing it. */
+export function scanLocalStorageJson(files, key) {
+  for (const file of files) {
+    const bytes = file.bytes;
+    let index = bytes.indexOf(key, 0, 'latin1');
+    let found = '';
+    while (index >= 0) {
+      const window = bytes.subarray(index + key.length, index + key.length + 512);
+      const start = window.indexOf('{');
+      if (start >= 0) {
+        let depth = 0;
+        for (let position = start; position < window.length; position += 1) {
+          if (window[position] === 0x7b) depth += 1;
+          else if (window[position] === 0x7d) {
+            depth -= 1;
+            if (depth === 0) {
+              const text = window.subarray(start, position + 1).toString('utf8');
+              try { JSON.parse(text); found = text; } catch {}
+              break;
+            }
+          }
+        }
+      }
+      index = bytes.indexOf(key, index + 1, 'latin1');
+    }
+    if (found) return found;
+  }
+  return '';
+}
+
+/** leveldb files holding localStorage, newest-first; compaction can empty or drop them. */
+async function readLocalStorageFiles() {
+  try {
+    const entries = await readdir(localStorageDir(), { withFileTypes: true });
+    const files = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/\.(ldb|log)$/i.test(entry.name)) continue;
+      try {
+        const [bytes, info] = await Promise.all([readFile(join(localStorageDir(), entry.name)), stat(join(localStorageDir(), entry.name))]);
+        files.push({ name: entry.name, bytes, mtime: info.mtimeMs });
+      } catch { /* the store compacts while we read */ }
+    }
+    return files.sort((left, right) => right.mtime - left.mtime);
+  } catch { return []; }
+}
+
+/**
+ * Credentials read straight from the client's CEF profile: DPAPI unwraps the profile's master
+ * key, that key decrypts the cookie store, and localStorage yields `ydtoken`. Throws the same
+ * `yd-client-*` codes as the DevTools read so callers can treat both paths alike.
+ */
+export async function readDiskCredentials() {
+  if (!existsSync(cookieDatabase())) throw new YoudaoError('yd-client-not-running', '没有找到有道词典的登录数据，请先启动并登录有道词典桌面版');
+  let state;
+  try { state = JSON.parse(await readFile(join(cefProfileDir(), 'Local State'), 'utf8')); } catch { state = null; }
+  const wrapped = Buffer.from(String(state?.os_crypt?.encrypted_key || ''), 'base64');
+  if (wrapped.length < 6 || wrapped.subarray(0, 5).toString('latin1') !== 'DPAPI') {
+    throw new YoudaoError('yd-disk', '有道词典的本地凭据密钥无法读取，请重启有道词典后重试');
+  }
+  let cookie = '';
+  const key = await unprotectDpapi(wrapped.subarray(5));
+  try { cookie = readCookieHeader(await readFile(cookieDatabase()), key); }
+  catch (error) {
+    if (error?.code === 'EBUSY' || error?.code === 'EACCES' || error?.code === 'EPERM') {
+      throw new YoudaoError('yd-locked', '有道词典正在运行并锁定了登录数据：请点「读取有道登录状态」自动完成读取');
+    }
+    throw new YoudaoError('yd-disk', '有道词典的 Cookie 数据库无法读取，请重启有道词典后重试');
+  }
+  if (!cookie) throw new YoudaoError('yd-client-signed-out', '有道词典的本地数据中没有登录 Cookie：请在有道词典中登录后重试');
+  const files = await readLocalStorageFiles();
+  const token = scanLocalStorageToken(files);
+  if (!token) throw new YoudaoError('yd-client-signed-out', '有道词典的本地数据中没有登录令牌（ydtoken）：请在有道词典中打开一次查词或翻译窗口后重试');
+  return { cookie, token, vip: membershipLabel(scanLocalStorageJson(files, 'desk-dict_vipInfo')) };
+}
+
+/** Wait until the cookie store opens again after the client was stopped. */
+async function waitForCookieDatabase(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try { await readFile(cookieDatabase()); return true; }
+    catch {
+      if (Date.now() > deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+}
+
+/**
+ * The client holds its cookie database exclusively while it runs, so the first disk read has
+ * to stop it for a moment. This runs only when the user pressed "读取有道登录状态": the client
+ * is relaunched right after the read, the same restart it performs on its own updates.
+ */
+export async function readDiskCredentialsWithRestart() {
+  await new Promise(resolve => {
+    const child = spawn('taskkill', ['/IM', 'YoudaoDict.exe', '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    child.on('error', () => resolve());
+    child.on('close', () => resolve());
+  });
+  await waitForCookieDatabase();
+  try {
+    return await readDiskCredentials();
+  } finally {
+    // Whether or not the read worked, bring the client back; openClient is a no-op if a
+    // watchdog already relaunched it in the meantime.
+    await openClient().catch(() => {});
+  }
 }
 
 /**
@@ -471,11 +840,15 @@ export function upstreamText(value, limit = 80) {
 }
 
 let secretCache = null;
+let rotatedToken = null;
 
 async function fetchSecret(token, cookie) {
   const now = Date.now();
   if (secretCache && secretCache.token === token && now - secretCache.at < 10 * 60 * 1000) return secretCache.key;
   const query = new URLSearchParams({
+    // The desktop client fetches this secret under the -pre keyid with the same salt (see its
+    // fetchAITranslateSecretKey), and the response may rotate the ydtoken: the new token goes
+    // back into the session so the trans request below presents the token the server expects.
     keyid: 'ai-translate-llm-pre',
     token,
     sign: md5(`client=deskdict&mysticTime=${now}&product=deskdict&key=${SDK_SALT}`),
@@ -506,6 +879,9 @@ async function fetchSecret(token, cookie) {
   const body = await response.json().catch(() => null);
   if (body?.code !== 0 || !body?.data?.secretKey) throw new YoudaoError('yd-auth', '有道翻译鉴权失败，请重新登录有道词典后再读取登录状态');
   secretCache = { key: body.data.secretKey, token, at: now };
+  // The endpoint rotates ydtoken (the client writes the new one back to localStorage);
+  // remember it so the caller can refresh the cached session the same way.
+  if (typeof body.data.token === 'string' && body.data.token) rotatedToken = { from: token, to: body.data.token };
   return secretCache.key;
 }
 
@@ -526,6 +902,11 @@ export function parseEvents(raw) {
 
 async function callTranslate(session, { text, from, to, signal }) {
   const secretKey = await fetchSecret(session.token, session.cookie);
+  let token = session.token;
+  if (rotatedToken?.from === session.token && rotatedToken.to && rotatedToken.to !== session.token) {
+    token = rotatedToken.to;
+    void writeSession({ ...session, token, savedAt: Date.now() }).catch(() => {});
+  }
   const body = {
     from: LANGUAGE[from] || from || 'auto',
     to: LANGUAGE[to] || to || 'zh-CHS',
@@ -534,7 +915,7 @@ async function callTranslate(session, { text, from, to, signal }) {
     client: 'deskdict',
     appVersion: APP_VERSION,
     vendor: 'deskdict',
-    token: session.token,
+    token,
   };
   const params = signedParams({
     product: 'deskdict',
@@ -585,6 +966,106 @@ async function callTranslate(session, { text, from, to, signal }) {
   return { text: translated.trim() };
 }
 
+/* ---------- classic YNMT translation (the unmetered engine fanyi.youdao.com serves) ---------- */
+
+// The LLM engine meters free accounts to a handful of uses per day (601 无可用次数), while the
+// classic neural engine the web translator serves has no such limit. Its credentials are the
+// signed-in cookies plus a per-session signing/decryption key, exactly what the web page uses.
+const WEB_KEY_SALT = 'yU5nT5dK3eZ1pI4j';
+const CLASSIC_FALLBACK_MS = 30 * 60 * 1000;
+let classicKeys = null;
+let quotaExhaustedUntil = 0;
+
+/** The fixed sign block webtranslate expects: md5 over client, mysticTime, product and the key. */
+export function classicSignedParams(secretKey, mysticTime) {
+  return {
+    sign: md5(`client=fanyideskweb&mysticTime=${mysticTime}&product=webfanyi&key=${secretKey}`),
+    client: 'fanyideskweb', product: 'webfanyi', appVersion: '12.0.0', vendor: 'web',
+    pointParam: 'client,mysticTime,product', mysticTime, keyfrom: 'fanyi.web',
+    mid: 1, screen: 1, model: 1, network: 'wifi', abtest: 0, yduuid: 'abcdefg',
+  };
+}
+
+async function fetchClassicKeys(cookie) {
+  if (classicKeys && classicKeys.cookie === cookie && Date.now() - classicKeys.at < 10 * 60 * 1000) return classicKeys;
+  const query = new URLSearchParams({ keyid: 'webfanyi-key-getter-2025', ...classicSignedParams(WEB_KEY_SALT, Date.now()) });
+  let response;
+  try {
+    response = await fetch(`https://dict.youdao.com/webtranslate/key?${query}`, {
+      headers: { 'User-Agent': USER_AGENT, Cookie: cookie, Referer: 'https://fanyi.youdao.com/' },
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch {
+    throw new YoudaoError('yd-network', '无法连接有道翻译服务，请检查网络后重试');
+  }
+  const body = await response.json().catch(() => null);
+  if (response.status === 401 || response.status === 403 || body?.code === 401 || body?.code === 403) throw new YoudaoError('yd-auth', '有道登录状态已失效，请在翻译设置中重新读取有道登录状态');
+  if (!body || body.code !== 0 || !body.data?.secretKey || !body.data?.aesKey || !body.data?.aesIv) {
+    throw new YoudaoError('yd-upstream', `有道经典翻译服务返回异常${body ? `：${upstreamText(body.msg) || `HTTP ${response.status}`}` : ''}`);
+  }
+  classicKeys = {
+    secretKey: String(body.data.secretKey), aesKey: String(body.data.aesKey), aesIv: String(body.data.aesIv),
+    cookie, at: Date.now(),
+  };
+  return classicKeys;
+}
+
+/** The classic engine answers with AES-128-CBC ciphertext: md5(aesKey) is the key, md5(aesIv) the IV. */
+export function decodeClassicPayload(payload, aesKey, aesIv) {
+  try {
+    const decipher = createDecipheriv('aes-128-cbc', md5Raw(aesKey), md5Raw(aesIv));
+    return decipher.update(String(payload || ''), 'base64', 'utf8') + decipher.final('utf8');
+  } catch { return ''; }
+}
+
+/** `translateResult` is paragraphs of segments; concatenated `tgt` fields are the translation. */
+export function parseClassicTranslation(payload) {
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed?.code !== 0) return '';
+    const paragraphs = Array.isArray(parsed.translateResult) ? parsed.translateResult : [];
+    return paragraphs
+      .map(paragraph => (Array.isArray(paragraph) ? paragraph.map(segment => String(segment?.tgt || '')).join('') : ''))
+      .filter(Boolean)
+      .join('\n');
+  } catch { return ''; }
+}
+
+async function callClassicTranslate(session, { text, from, to, signal }) {
+  const keys = await fetchClassicKeys(session.cookie);
+  const body = new URLSearchParams({
+    i: text, from: LANGUAGE[from] || from || 'auto', to: LANGUAGE[to] || to || 'zh-CHS',
+    useTerm: 'false', dictResult: 'true', keyid: 'webfanyi', noCheckPrivate: 'false',
+    ...classicSignedParams(keys.secretKey, Date.now()),
+  });
+  let response;
+  try {
+    response = await fetch('https://dict.youdao.com/webtranslate', {
+      method: 'POST',
+      headers: {
+        'User-Agent': USER_AGENT, Cookie: session.cookie, Referer: 'https://fanyi.youdao.com/',
+        Origin: 'https://fanyi.youdao.com', 'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30000)].filter(Boolean)),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new YoudaoError('yd-network', '无法连接有道翻译服务，请检查网络');
+  }
+  const decoded = decodeClassicPayload(await response.text(), keys.aesKey, keys.aesIv);
+  // A cookie the server does not recognise yields either a plaintext error or a fake "demo"
+  // translation, so both shapes surface as an auth problem the caller can refresh from.
+  if (!decoded) throw new YoudaoError('yd-upstream', '有道翻译返回了无法解密的内容，请稍后重试');
+  let parsed = null;
+  try { parsed = JSON.parse(decoded); } catch { throw new YoudaoError('yd-upstream', '有道翻译返回了无法解析的内容，请稍后重试'); }
+  if (parsed.code === 50) throw new YoudaoError('yd-auth', '有道登录状态已失效，请在翻译设置中重新读取有道登录状态');
+  if (parsed.code !== 0) throw new YoudaoError('yd-upstream', `有道经典翻译返回错误${parsed.msg ? `：${upstreamText(parsed.msg)}` : `（${parsed.code}）`}`);
+  const translated = parseClassicTranslation(decoded);
+  if (!translated.trim()) throw new YoudaoError('yd-empty', '有道翻译没有返回文本，请稍后重试');
+  return { text: translated.trim() };
+}
+
 /* ---------- public surface used by the Host controller ---------- */
 
 function describe(session, running) {
@@ -602,7 +1083,9 @@ function describe(session, running) {
 
 export async function youdaoStatus() {
   const [saved, running] = await Promise.all([readSession().catch(() => null), clientRunning()]);
-  if (saved || !running) return describe(saved, running);
+  if (saved) return describe(saved, running);
+  // The debug port being absent no longer means the client is: the on-disk profile is enough.
+  if (!running && !existsSync(cookieDatabase())) return describe(null, running);
   try {
     const session = await autoConnectClient();
     return describe(session, true);
@@ -637,13 +1120,29 @@ function autoConnectClient() {
 async function sessionOrAutoConnect() {
   const saved = await readSession().catch(() => null);
   if (saved) return saved;
-  if (!(await clientRunning())) return null;
+  if (!(await clientRunning()) && !existsSync(cookieDatabase())) return null;
   await connectFromClient();
   return readSession().catch(() => null);
 }
 
-export async function connectFromClient() {
-  const credentials = await readClientCredentials();
+export async function connectFromClient(options = {}) {
+  let credentials;
+  try {
+    credentials = await readClientCredentials();
+  } catch (error) {
+    // Client 11.3.30 only opens its debug port for accounts on Youdao's own whitelist, so on
+    // most installs DevToolsActivePort never appears; the same credentials sit in the local
+    // CEF profile and reading them keeps unlisted accounts working.
+    if (!(error instanceof YoudaoError) || !['yd-client-not-running', 'yd-client-signed-out'].includes(error.code)) throw error;
+    try {
+      credentials = await readDiskCredentials();
+    } catch (diskError) {
+      // Only the explicit "读取有道登录状态" action may restart the running client to get
+      // past the exclusive cookie-store lock; automatic paths just report it.
+      if (!(diskError instanceof YoudaoError) || diskError.code !== 'yd-locked' || !options.restartClient) throw diskError;
+      credentials = await readDiskCredentialsWithRestart();
+    }
+  }
   const account = await fetchAccount(credentials.cookie);
   const session = {
     cookie: credentials.cookie, token: credentials.token, phone: account.phone,
@@ -696,18 +1195,54 @@ export async function openClient() {
 export async function translateYoudao({ text, from, to, signal }) {
   let session = await sessionOrAutoConnect();
   if (!session) throw new YoudaoError('yd-no-session', '还没有连接有道账号，请在翻译设置中使用有道翻译并读取登录状态');
+  // The LLM engine is metered; while its quota is known to be exhausted the classic engine
+  // serves every request, so the meter is not retried until the fallback window lapses.
+  if (Date.now() < quotaExhaustedUntil) return classicWithRefresh(session, { text, from, to, signal });
   try {
     return await callTranslate(session, { text, from, to, signal });
   } catch (error) {
-    if (!(error instanceof YoudaoError) || error.code !== 'yd-auth' || signal?.aborted) throw error;
-    // The client refreshes its own cookies; pull one fresh copy and retry exactly once.
-    const credentials = await readClientCredentials().catch(() => null);
-    if (!credentials) throw error;
-    session = { ...session, cookie: credentials.cookie, token: credentials.token };
-    await writeSession({ ...session, savedAt: Date.now() });
-    secretCache = null;
-    return callTranslate(session, { text, from, to, signal });
+    if (!(error instanceof YoudaoError) || signal?.aborted) throw error;
+    if (error.code === 'yd-quota') {
+      quotaExhaustedUntil = Date.now() + CLASSIC_FALLBACK_MS;
+      return classicWithRefresh(session, { text, from, to, signal });
+    }
+    if (error.code !== 'yd-auth') throw error;
+    session = await refreshSession(session) || session;
+    try {
+      return await callTranslate(session, { text, from, to, signal });
+    } catch (retry) {
+      if (retry instanceof YoudaoError && retry.code === 'yd-quota' && !signal?.aborted) {
+        quotaExhaustedUntil = Date.now() + CLASSIC_FALLBACK_MS;
+        return classicWithRefresh(session, { text, from, to, signal });
+      }
+      throw retry;
+    }
   }
+}
+
+/** The classic engine sees only the cookie, so a stale one is refreshed and retried once. */
+async function classicWithRefresh(session, { text, from, to, signal }) {
+  try {
+    return await callClassicTranslate(session, { text, from, to, signal });
+  } catch (error) {
+    if (!(error instanceof YoudaoError) || error.code !== 'yd-auth' || signal?.aborted) throw error;
+    const refreshed = await refreshSession(session);
+    if (!refreshed) throw error;
+    return callClassicTranslate(refreshed, { text, from, to, signal });
+  }
+}
+
+/** The client refreshes its own cookies; pull one fresh copy from DevTools or the on-disk profile. */
+async function refreshSession(session) {
+  let credentials = null;
+  try { credentials = await readClientCredentials(); }
+  catch { credentials = await readDiskCredentials().catch(() => null); }
+  if (!credentials) return null;
+  const refreshed = { ...session, cookie: credentials.cookie, token: credentials.token };
+  await writeSession({ ...refreshed, savedAt: Date.now() });
+  secretCache = null;
+  classicKeys = null;
+  return refreshed;
 }
 
 /* ---------- realtime speech recognition (同传 / streaming ASR) ---------- */

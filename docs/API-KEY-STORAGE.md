@@ -40,9 +40,10 @@ Recovery: rename the file to `translation-api.json.bak`, reopen the panel's 翻�
 
 ## Youdao backend notes
 
-- Reading the client's login state requires the Youdao desktop client to be running with its CEF debug port file present. If it is not, the panel says so and offers to launch the client; the manual paste path is the fallback.
+- Reading the client's login state goes through the client's CEF debug port when it is exposed. Client 11.3.30 opens that port only for accounts on Youdao's own server-side whitelist, so the Host falls back to reading the same credentials from the client's CEF profile on disk (DPAPI master key from `Local State`, AES-GCM cookie store, `ydtoken` from the localStorage leveldb). The running client locks the cookie store exclusively, so the settings button stops YoudaoDict for the read and relaunches it immediately afterwards; no other path restarts the client. If neither read works, the panel says so and offers to launch the client; the manual paste path is the last fallback.
 - The Host exchanges the cached credentials for a short-lived signing key every 10 minutes, and retries once with freshly read client credentials when Youdao answers 401/403. A quota/VIP rejection (`601 无可用次数`) is reported as-is and is not retried.
-- Nothing about the Youdao account is sent anywhere except `dict.youdao.com` (account check) and `luna-ai.youdao.com` (translation).
+- The signing-key endpoint rotates `ydtoken` (the desktop client writes the new one back to localStorage); the Host refreshes the cached session the same way, so the cached token stays the one the server issued last.
+- Nothing about the Youdao account is sent anywhere except `dict.youdao.com` (account check, classic translation) and `luna-ai.youdao.com` (LLM translation). The classic YNMT engine is the unmetered fallback when the LLM engine answers 601.
 - Credential reads are bounded: every client window is probed in parallel and the whole read gives up after 8 s, so a CEF window that stopped answering cannot hang the settings card. A failed handshake is reset (RST) instead of being left half-open.
 - A settings file that cannot be parsed no longer dead-ends the panel: `重置为默认配置` renames it to `translation-api.json.<timestamp>.bak` and restores the plugin defaults, so the damaged file is never overwritten and whatever key it held is kept.
 

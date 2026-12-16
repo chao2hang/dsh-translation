@@ -221,7 +221,9 @@ class TranslatorController extends Service {
 
   /** Read the session out of the running YoudaoDict client and verify it. */
   async youdaoConnect() {
-    try { return await connectFromClient() }
+    // The user pressed the button, so a one-time client restart is allowed to get past the
+    // exclusive cookie-store lock of Youdao 11.3.30+ (the debug port is whitelist-only there).
+    try { return await connectFromClient({ restartClient: true }) }
     catch (error) { throw youdaoFailure(error) }
   }
 
