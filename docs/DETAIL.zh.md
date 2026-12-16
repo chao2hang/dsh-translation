@@ -80,7 +80,7 @@
 
 会议识别会在首次开始（或发现缺少当前识别所需的模型）时自动准备运行环境，不需要用户手动执行脚本。准备过程会显示进度，也可以中途取消；完成后会自动继续启动识别。
 
-唯一需要用户预先准备的是系统里的 Python 3.11 x64（`py -3.11` 可用）。插件不会自带或自动安装 Python；未检测到时面板会提示安装并允许重试。使用「有道识别」时，自动准备仍会安装本机音频采集环境，但不会下载本地识别模型。
+唯一需要用户预先准备的是系统里的 Python 3.11–3.14（64 位，`python` 或 `py` 启动器可用）。插件不会自带或自动安装 Python；未检测到时面板会提示安装并允许重试。使用「有道识别」时，自动准备仍会安装本机音频采集环境，但不会下载本地识别模型。
 
 以下脚本由插件自动调用，也可以在排查问题或离线预装时手动执行（仓库根目录的 PowerShell）：
 
@@ -88,7 +88,7 @@
 - `./setup-english.ps1`：英文 vosk + Whisper 模型与依赖。
 - `./setup-sensevoice.ps1`：粤语/多语种离线模型 SenseVoice（240 MB int8）与 silero 断句模型；下载源默认 Hugging Face，国内网络可用 `$env:SENSEVOICE_BASE` 指向镜像。
 
-三个脚本共用 `~/.dsh/translator/eval-venv/Scripts/python.exe`；旧版本的 `stream-venv` 仍作为回退被接受，已装好的机器无需重装。需要一次 Python 3.11 x64（`py -3.11`）和访问 PyPI / Hugging Face 的网络，采集时不联网。
+三个脚本共用 `~/.dsh/translator/eval-venv/Scripts/python.exe`；旧版本的 `stream-venv` 仍作为回退被接受，已装好的机器无需重装。需要一次 Python 3.11–3.14（64 位，`python` 或 `py` 启动器可用）和访问 PyPI / Hugging Face 的网络，采集时不联网。
 
 Python 是会议实时识别的必需依赖：即使选“有道识别”，音频仍由本机 Python worker 采集，只是不加载本地识别模型。面板的“运行环境”和设置页会一直提示这一点，并会在开始识别时自动补齐缺失的 `eval-venv` 和模型。
 

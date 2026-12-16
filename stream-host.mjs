@@ -27,29 +27,39 @@ const setupScripts={
   english:fileURLToPath(new URL('./setup-english.ps1',import.meta.url)),
   sensevoice:fileURLToPath(new URL('./setup-sensevoice.ps1',import.meta.url)),
 };
-/** Candidate Python 3.11 interpreters, including installs that do not register with py.exe. */
+/** Candidate Python 3.11–3.14 interpreters, including installs that do not register with py.exe. */
 function pythonExeCandidates(){
   const list=venvs.slice();
   const uvRoot=join(process.env.APPDATA||join(homedir(),'AppData','Roaming'),'uv','python');
-  try{for(const name of readdirSync(uvRoot))if(/^cpython-3\.11(\.|-)/.test(name))list.push(join(uvRoot,name,'python.exe'));}catch{}
+  try{for(const name of readdirSync(uvRoot))if(/^cpython-3\.(11|12|13|14)(\.|-)/.test(name))list.push(join(uvRoot,name,'python.exe'));}catch{}
   const local=process.env.LOCALAPPDATA||join(homedir(),'AppData','Local');
-  list.push(join(local,'Programs','Python','Python311','python.exe'));
-  if(process.env.ProgramFiles)list.push(join(process.env.ProgramFiles,'Python311','python.exe'));
+  for(const minor of [14,13,12,11]){
+    list.push(join(local,'Programs','Python',`Python3${minor}`,'python.exe'));
+    if(process.env.ProgramFiles)list.push(join(process.env.ProgramFiles,`Python3${minor}`,'python.exe'));
+  }
   return list;
 }
-async function detectPython311(){
+const pythonProbe="import sys; print('%d.%d %d' % (sys.version_info[0], sys.version_info[1], 64 if sys.maxsize > 2**32 else 32))";
+export function supportedPython(output){
+  const match=String(output||'').match(/^(\d+)\.(\d+) (64|32)$/m);
+  return Boolean(match&&Number(match[1])===3&&Number(match[2])>=11&&Number(match[2])<=14&&match[3]==='64');
+}
+async function probePython(exe,prefix=[]){
+  try{
+    const {stdout}=await promisify(execFile)(exe,[...prefix,'-c',pythonProbe],{windowsHide:true,timeout:10000});
+    return supportedPython(stdout.trim());
+  }catch{return false;}
+}
+async function detectPython(){
   for(const exe of pythonExeCandidates()){
     if(!existsSync(exe))continue;
-    try{
-      const {stdout}=await promisify(execFile)(exe,['--version'],{windowsHide:true,timeout:10000});
-      if(/Python 3\.11\./.test(stdout))return;
-    }catch{}
+    if(await probePython(exe))return;
   }
-  try{
-    const {stdout}=await promisify(execFile)('python',['--version'],{windowsHide:true,timeout:10000});
-    if(/Python 3\.11\./.test(stdout))return;
-  }catch{}
-  await promisify(execFile)('py',['-3.11','--version'],{windowsHide:true,timeout:10000});
+  if(await probePython('python'))return;
+  for(const version of ['3.14','3.13','3.12','3.11']){
+    if(await probePython('py',['-'+version]))return;
+  }
+  throw new Error('未找到可用的 Python 3.11–3.14（64 位）');
 }
 /** Filesystem state the panel uses to explain why capture is not ready yet. */
 export function runtimeInfo(){
@@ -95,7 +105,7 @@ export class StreamingHost {
     this.openYoudao=openYoudao;
     this.spawnWorker=spawnWorker;
     this.readRuntime=readRuntime||runtimeInfo;
-    this.checkPython=checkPython||detectPython311;
+    this.checkPython=checkPython||detectPython;
     this.spawnSetup=spawnSetup||((file,args)=>spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']}));
     this.setupChild=null;
     this.setupId=0;
@@ -121,14 +131,14 @@ export class StreamingHost {
     const plan=setupPlan(request,this.readRuntime());
     if(!plan)return {needed:false,setup:{...this.setup}};
     if(this.setup.status==='running')return {needed:true,setup:this.setupStatus()};
-    this.setup={id:++this.setupId,status:'running',kind:plan.kind,label:plan.label,detail:'正在检查 Python 3.11…',error:'',startedAt:Date.now(),finishedAt:0};
+    this.setup={id:++this.setupId,status:'running',kind:plan.kind,label:plan.label,detail:'正在检查 64 位 Python…',error:'',startedAt:Date.now(),finishedAt:0};
     const setupId=this.setup.id;
     let pythonOk=true;
     try{await this.checkPython();}catch{pythonOk=false;}
     if(this.setup.id!==setupId||this.setup.status!=='running')return {needed:true,setup:this.setupStatus()};
     if(!pythonOk){
       const now=Date.now();
-      this.setup={...this.setup,status:'error',detail:'未检测到 Python 3.11',error:'未检测到 Python 3.11 x64。请先安装 Python 3.11 并勾选“Add python.exe to PATH”，然后点击「重试」；运行环境本身会自动准备，无需手动执行脚本。',finishedAt:now};
+      this.setup={...this.setup,status:'error',detail:'未检测到可用的 Python',error:'未检测到可用的 Python（需要 3.11–3.14 的 64 位版本）。请安装任一版本并勾选“Add python.exe to PATH”，然后点击「重试」；运行环境本身会自动准备，无需手动执行脚本。',finishedAt:now};
       return {needed:true,setup:this.setupStatus()};
     }
     let child;

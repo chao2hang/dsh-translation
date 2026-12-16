@@ -30,7 +30,7 @@
 
 ## 安装与目录
 
-会议识别会在首次开始或缺少所需模型时自动运行对应脚本并准备运行环境，不需要用户手动执行。准备过程会在面板显示进度，可取消，完成后自动继续。唯一需要预先准备的是系统里的 Python 3.11 x64（命令 `py -3.11` 可用）；插件不附带或下载 Python。
+会议识别会在首次开始或缺少所需模型时自动运行对应脚本并准备运行环境，不需要用户手动执行。准备过程会在面板显示进度，可取消，完成后自动继续。唯一需要预先准备的是系统里的 Python 3.11–3.14（64 位，`python` 或 `py` 启动器可用）；插件不附带或下载 Python。
 
 以下脚本由插件自动调用，也可以在仓库根目录的 PowerShell 里手动执行用于排查或离线预装：
 
@@ -38,7 +38,7 @@
 - `./setup-english.ps1`：英文链路模型（vosk + Whisper）与依赖。
 - `./setup-sensevoice.ps1`：粤语/多语种离线模型（240 MB int8）与 silero 断句模型；Hugging Face 不可达时可用 `$env:SENSEVOICE_BASE` 指定镜像。
 
-三个脚本共用同一个 venv：`~/.dsh/translator/eval-venv/Scripts/python.exe`。旧版本 `setup-stream.ps1` 创建的 `stream-venv` 仍被宿主接受（先找 `eval-venv`，找不到再回退 `stream-venv`），已装好的机器不需要重装。新机器需要 Python 3.11 x64 以及可访问 PyPI / Hugging Face 的网络；安装由插件在首次开始识别或缺少模型时自动执行，之后设备打开与识别都不联网。
+三个脚本共用同一个 venv：`~/.dsh/translator/eval-venv/Scripts/python.exe`。旧版本 `setup-stream.ps1` 创建的 `stream-venv` 仍被宿主接受（先找 `eval-venv`，找不到再回退 `stream-venv`），已装好的机器不需要重装。新机器需要 Python 3.11–3.14（64 位）以及可访问 PyPI / Hugging Face 的网络；安装由插件在首次开始识别或缺少模型时自动执行，之后设备打开与识别都不联网。
 
 运行时文件都在 `~/.dsh/translator/`：
 

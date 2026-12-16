@@ -65,9 +65,14 @@ test('runtime setup runs in the background and exposes progress, success and mis
   });
   const failed=await noPython.prepareRuntime({engines:['local'],language:'zh',model:'auto'});
   assert.equal(failed.setup.status,'error');
-  assert.match(failed.setup.error,/Python 3\.11/);
+  assert.match(failed.setup.error,/3\.11–3\.14/);
   assert.match(failed.setup.error,/无需手动执行脚本/);
   noPython.dispose();
+});
+test('Python 3.11 through 3.14 on 64-bit Windows is accepted',async()=>{
+  const {supportedPython}=await import('../stream-host.mjs');
+  for(const version of ['3.11 64','3.12 64','3.13 64','3.14 64'])assert.equal(supportedPython(version),true,version);
+  for(const version of ['3.10 64','3.15 64','3.14 32','Python 3.14.2'])assert.equal(supportedPython(version),false,version);
 });
 test('session cursor is isolated, bounded replay recovers latest utterance and ignores older events',()=>{
   const h=new StreamingHost();h.slots.local={id:'fixture',seq:4,ended:false,events:[{seq:3,kind:'warning'},{seq:4,kind:'partial'}],levels:{mic:0},snapshot:new Map([['mic:1',{seq:2,kind:'final'}],['mic:2',{seq:4,kind:'partial'}]])};

@@ -1361,7 +1361,7 @@ class ResultValue {
         : setup.status === 'error'
           ? setup.error
           : !runtime?.python
-            ? '首次开始识别时会自动准备运行环境（需要 Python 3.11 和网络）；也可以现在开始准备。'
+            ? '首次开始识别时会自动准备运行环境（需要 Python 3.11–3.14 64 位和网络）；也可以现在开始准备。'
             : '识别运行环境已就绪；切换到未安装的模型时会自动下载。';
       const showAction = onPrepare && !running && (!runtime?.python || setup.status === 'error');
       return h('div', { className: 'mt-runtime-note', role: 'status', 'aria-live': 'polite' },
@@ -1563,7 +1563,7 @@ class ResultValue {
               : runtime?.setup?.status === 'error'
                 ? runtime.setup.error
                 : !runtime?.python
-                  ? '首次开始识别时会自动准备运行环境（需要 Python 3.11 和网络），无需手动运行脚本。'
+                  ? '首次开始识别时会自动准备运行环境（需要 Python 3.11–3.14 64 位和网络），无需手动运行脚本。'
                   : '识别环境已就绪；缺失的模型会在首次使用时自动准备。'),
             setupRunning
               ? h('button', { type: 'button', className: 'mt-runtime-action', onClick: () => void store.cancelRuntimeSetup() }, '取消准备')

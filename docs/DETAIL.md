@@ -78,7 +78,7 @@ A corrupt settings file is never replaced silently: reading it fails with the fi
 
 Meeting recognition prepares its runtime automatically the first time it starts, or whenever the model required by the selected engine/option is missing. There is no setup script for the user to run: preparation shows progress, can be cancelled, and then continues starting recognition automatically.
 
-The only prerequisite is Python 3.11 x64 on the system (`py -3.11` must work). The plugin does not bundle or install Python; when it is missing, the panel explains how to install it and offers a retry. Youdao recognition still prepares the local audio-capture environment automatically, but does not download local recognition models.
+The only prerequisite is a 64-bit Python 3.11–3.14 on the system (`python` or the `py` launcher must find one). The plugin does not bundle or install Python; when it is missing, the panel explains how to install it and offers a retry. Youdao recognition still prepares the local audio-capture environment automatically, but does not download local recognition models.
 
 The scripts below are invoked automatically by the plugin; they can also be run manually from PowerShell in the repository root for troubleshooting or offline pre-installation:
 
@@ -86,9 +86,9 @@ The scripts below are invoked automatically by the plugin; they can also be run 
 - `./setup-english.ps1` — English vosk + Whisper models and dependencies.
 - `./setup-sensevoice.ps1` — SenseVoice (240 MB int8) and the silero endpointing model for Cantonese / multilingual meetings; set `$env:SENSEVOICE_BASE` to a mirror when Hugging Face is unreachable.
 
-All three create and reuse the same venv at `~/.dsh/translator/eval-venv/Scripts/python.exe`; the legacy `stream-venv` from older releases is still accepted as a fallback, so an installed machine keeps working without reinstalling. Python 3.11 x64 (`py -3.11`) and network access to PyPI / Hugging Face are needed once. Nothing is downloaded at capture time.
+All three create and reuse the same venv at `~/.dsh/translator/eval-venv/Scripts/python.exe`; the legacy `stream-venv` from older releases is still accepted as a fallback, so an installed machine keeps working without reinstalling. A 64-bit Python 3.11–3.14 (`python` or the `py` launcher) and network access to PyPI / Hugging Face are needed once. Nothing is downloaded at capture time.
 
-Python 3.11 x64 is a hard requirement for both local and Youdao meeting recognition. The plugin does not bundle or install Python. Even Youdao recognition captures audio through the local Python worker; it only skips loading the local recognition models. The meeting surface keeps its 运行环境 notice visible and automatically installs a missing `eval-venv` and required models when recognition starts.
+A 64-bit Python 3.11–3.14 is a hard requirement for both local and Youdao meeting recognition. The plugin does not bundle or install Python. Even Youdao recognition captures audio through the local Python worker; it only skips loading the local recognition models. The meeting surface keeps its 运行环境 notice visible and automatically installs a missing `eval-venv` and required models when recognition starts.
 
 Files under `~/.dsh/translator/`:
 

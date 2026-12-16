@@ -10,14 +10,14 @@ $python = "$root/eval-venv/Scripts/python.exe"
 if (!(Test-Path $python)) {
   Write-Host '[translator] 正在创建 Python 虚拟环境…'
   . (Join-Path $PSScriptRoot 'setup-common.ps1')
-  $found = Resolve-Python311
-  if (!$found) { throw 'Install Python 3.11 x64 (py -3.11), then click 准备运行环境 again.' }
+  $found = Resolve-Python
+  if (!$found) { throw '未找到 Python 3.11–3.14（64 位）。请安装任一版本后点击「准备运行环境」重试。' }
   & $found -m venv "$root/eval-venv"
-  if ($LASTEXITCODE) { throw 'Install Python 3.11 x64 (py -3.11), then click 准备运行环境 again.' }
+  if ($LASTEXITCODE) { throw '未找到 Python 3.11–3.14（64 位）。请安装任一版本后点击「准备运行环境」重试。' }
 }
 Write-Host '[translator] 正在安装语音识别依赖…'
 & $python -m ensurepip --upgrade
-& $python -m pip install --only-binary=:all: --disable-pip-version-check 'sherpa-onnx==2.0.3' 'numpy==1.26.4' 'PyAudioWPatch==0.2.12.9'
+& $python -m pip install --only-binary=:all: --disable-pip-version-check 'sherpa-onnx==2.0.3' 'numpy>=1.26,<3' 'PyAudioWPatch==0.2.12.9'
 if ($LASTEXITCODE) { throw 'Dependency installation failed' }
 if ($CaptureOnly) {
   Write-Host '[translator] 音频采集环境已准备完成'

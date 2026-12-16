@@ -1,6 +1,6 @@
 {
   "name": "dsh-translation",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "type": "module",
   "description": "Meeting translation for DeepSeek Harness: live captions from local audio, translated per sentence through a custom API or Youdao.",
   "repository": {
