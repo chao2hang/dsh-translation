@@ -29,6 +29,15 @@ export class YoudaoError extends Error {
 
 export const sessionFile = join(homedir(), '.dsh', 'translator', 'youdao-session.json');
 
+// One automatic credential read at a time. A poll can ask for status while the first read is
+// still talking to the client; every caller should wait for that same read instead of opening
+// competing DevTools connections. Failed automatic reads retry at a slower cadence so a signed
+// out client is not hammered, while the explicit "读取有道登录状态" action still retries immediately.
+let autoConnectPromise = null;
+let lastAutoAttempt = 0;
+let lastAutoError = '';
+const AUTO_CONNECT_RETRY_MS = 15000;
+
 const APP_VERSION = '11.3.30.0';
 const SDK_SALT = 'EZAmCfVOH2CrBGMtPrtIPUzyv3bheLdk';
 // Audio is 32 kB/s; queueing more than ~2 s means the uplink cannot keep up, and for a live
@@ -592,8 +601,45 @@ function describe(session, running) {
 }
 
 export async function youdaoStatus() {
-  const [session, running] = await Promise.all([readSession().catch(() => null), clientRunning()]);
-  return describe(session, running);
+  const [saved, running] = await Promise.all([readSession().catch(() => null), clientRunning()]);
+  if (saved || !running) return describe(saved, running);
+  try {
+    const session = await autoConnectClient();
+    return describe(session, true);
+  } catch (error) {
+    return {
+      ...describe(null, true),
+      error: error instanceof YoudaoError ? error.message : (lastAutoError || '读取有道登录状态失败'),
+    };
+  }
+}
+
+function autoConnectClient() {
+  if (!autoConnectPromise) {
+    if (Date.now() - lastAutoAttempt < AUTO_CONNECT_RETRY_MS) {
+      if (lastAutoError) return Promise.reject(new YoudaoError('yd-auth', lastAutoError));
+      return Promise.resolve(null);
+    }
+    lastAutoAttempt = Date.now();
+    autoConnectPromise = connectFromClient()
+      .then(session => { lastAutoError = ''; return session; })
+      .catch(error => { lastAutoError = error?.message || '读取有道登录状态失败'; throw error; })
+      .finally(() => { autoConnectPromise = null; });
+  }
+  return autoConnectPromise;
+}
+
+/**
+ * Saved credentials survive a closed client. When there is no saved session yet but the client
+ * is running, reading it once is what makes the UI work without asking the user to press the
+ * "读取有道登录状态" button. Failures such as "not signed in yet" are propagated as useful text.
+ */
+async function sessionOrAutoConnect() {
+  const saved = await readSession().catch(() => null);
+  if (saved) return saved;
+  if (!(await clientRunning())) return null;
+  await connectFromClient();
+  return readSession().catch(() => null);
 }
 
 export async function connectFromClient() {
@@ -606,6 +652,7 @@ export async function connectFromClient() {
   await writeSession(session);
   secretCache = null;
   liveSecret = { key: '', at: 0 };
+  lastAutoError = '';
   return describe(session, true);
 }
 
@@ -626,6 +673,7 @@ export async function disconnectYoudao() {
   await rm(sessionFile, { force: true });
   secretCache = null;
   liveSecret = { key: '', at: 0 };
+  lastAutoError = '';
   return describe(null, await clientRunning());
 }
 
@@ -646,7 +694,7 @@ export async function openClient() {
 }
 
 export async function translateYoudao({ text, from, to, signal }) {
-  let session = await readSession().catch(() => null);
+  let session = await sessionOrAutoConnect();
   if (!session) throw new YoudaoError('yd-no-session', '还没有连接有道账号，请在翻译设置中使用有道翻译并读取登录状态');
   try {
     return await callTranslate(session, { text, from, to, signal });
@@ -829,7 +877,9 @@ export async function exitMeeting(session, meetingId) {
 
 /** Remaining realtime minutes, so the meeting panel can warn before a long session runs dry. */
 export async function youdaoSpeechStatus() {
-  const session = await readSession().catch(() => null);
+  let session;
+  try { session = await sessionOrAutoConnect(); }
+  catch (error) { return { connected: false, remainTime: 0, error: error?.message || String(error) }; }
   if (!session) return { connected: false, remainTime: 0, error: '' };
   try {
     const { remainTime } = await tongchuanToken(session);
@@ -845,7 +895,7 @@ export async function youdaoSpeechStatus() {
  */
 export class YoudaoRealtime {
   static async open({ from = 'zh-CHS', to = 'en', onEvent = () => {}, signal, vad, meeting = false, meetingId = '' } = {}) {
-    const session = await readSession().catch(() => null);
+    const session = await sessionOrAutoConnect();
     if (!session) throw new YoudaoError('yd-no-session', '还没有连接有道账号，请先在翻译设置中读取有道登录状态');
     let ownedMeeting = '';
     if (meeting && !meetingId) {

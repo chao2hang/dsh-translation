@@ -1486,7 +1486,7 @@ class ResultValue {
         : engine === 'youdao' && !speech.connected ? '有道识别未连接'
         : '准备就绪';
       const importantNotice = !setupRunning && stream.notice && !['已停止 · 模型已释放', '已停止 · 有道连接已断开', '已取消 · 模型未加载', '已取消'].includes(stream.notice) ? stream.notice : '';
-      const dialogEl = h('dialog',{className:'mt-dialog mt-device-dialog',ref:settingsDialog,'aria-label':'翻译设置',onCancel:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();},onClose:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();store.refreshSpeech();}},
+      const dialogEl = h('dialog',{className:'mt-dialog mt-device-dialog',ref:settingsDialog,'aria-label':'翻译设置',onCancel:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();},onClose:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();store.refreshSpeech();store.refreshBackendHint();}},
           h('header',{className:'mt-header'},h('strong',null,'翻译设置'),h('span',{className:'mt-spacer'}),h('button',{type:'button',className:'mt-btn mt-quiet',onClick:()=>settingsDialog.current.close()},'完成')),
           h('div',{className:'mt-settings-tabs',role:'tablist','aria-label':'设置分类'},[['audio','音频设备'],['terms','术语词库'],['api','翻译接口']].map(([id,label])=>h('button',{key:id,id:`${tabsId}-${id}`,type:'button',role:'tab','aria-controls':`${tabsId}-${id}-panel`,'aria-selected':settingsTab===id,tabIndex:settingsTab===id?0:-1,onClick:()=>selectTab(id),onKeyDown:e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const idx=tabIds.indexOf(id);const next=e.key==='Home'?tabIds[0]:e.key==='End'?tabIds[tabIds.length-1]:tabIds[(idx+(e.key==='ArrowRight'?1:tabIds.length-1))%tabIds.length];selectTab(next);e.currentTarget.ownerDocument.getElementById(`${tabsId}-${next}`)?.focus();}},label))),
           h('section',{role:'tabpanel',id:`${tabsId}-audio-panel`,'aria-labelledby':`${tabsId}-audio`,hidden:settingsTab!=='audio'},
@@ -1842,17 +1842,31 @@ class ResultValue {
       const [manual, setManual] = useState({ open: false, cookie: '', token: '' });
       useEffect(() => {
         let active = true;
+        let lastConnected = null;
+        const refreshYoudao = async () => {
+          const s = await remote.translator.youdaoStatus().catch(() => null);
+          if (!active || !s?.ok) return;
+          const connected = Boolean(s.value?.connected);
+          if (connected !== lastConnected) {
+            lastConnected = connected;
+            store?.refreshBackendHint?.();
+            store?.refreshSpeech?.();
+          }
+          setYoudao(s.value);
+        };
         (async () => { try {
-          const [r, s] = await Promise.all([
+          const [r] = await Promise.all([
             remote.translator.apiSettings(),
-            remote.translator.youdaoStatus().catch(() => null),
+            refreshYoudao(),
           ]);
           if (!r.ok) throw new Error(r.error?.message || '读取接口配置失败');
           if (!active) return;
           set({ base: r.value.base, model: r.value.model, hasKey: r.value.hasKey, backend: r.value.backend || 'custom', key: '', clear: false });
-          if (s?.ok) setYoudao(s.value);
         } catch(e) { if (!active) return; set(null); notify(e.message || String(e)); } })();
-        return () => { active = false; };
+        const timer = setInterval(() => { void refreshYoudao(); }, 4000);
+        const onFocus = () => { void refreshYoudao(); };
+        window.addEventListener('focus', onFocus);
+        return () => { active = false; clearInterval(timer); window.removeEventListener('focus', onFocus); };
       }, [remote, epoch]);
       const field = (id,label,type,placeholder) => h('label',{className:'mt-field'},label,h('input',{type,value:draft[id],placeholder,required:id !== 'key',disabled:busy || (id === 'key' && draft.clear),autoComplete:id === 'key'?'new-password':'off',onChange:e=>{set({...draft,[id]:e.target.value});notify('');}}));
       const runYoudao = async (key, task, success) => {
@@ -1908,7 +1922,11 @@ class ResultValue {
         h('p',{className:'mt-youdao-line'}, youdao?.connected
           ? '账号：' + (maskPhone(youdao.phone) || '已登录') + (youdao.vip ? ' · ' + youdao.vip : '') + (youdao.source === 'client' ? '（读取自有道词典客户端）' : '（手动凭据）')
           : '尚未读取有道登录状态。'),
-        h('p',{className:'mt-youdao-line mt-muted'}, '有道词典客户端：' + (youdao?.clientRunning ? '正在运行' : '未运行')),
+        h('p',{className:'mt-youdao-line mt-muted'}, youdao?.clientRunning
+          ? '有道词典客户端：正在运行'
+          : youdao?.connected
+            ? '有道词典客户端：未运行（使用已保存的登录状态）'
+            : youdao ? '有道词典客户端：未运行' : '有道词典客户端：检测中…'),
         h('p',{className:'mt-youdao-line mt-muted'}, '有道按整句直接翻译，术语词库的译法不会注入；识别结果仍会按术语表规范化。'),
         !youdao?.connected && youdao?.error ? h('p',{className:'mt-youdao-line mt-warn'}, youdao.error) : null,
         h('div',{className:'mt-youdao-actions'},
