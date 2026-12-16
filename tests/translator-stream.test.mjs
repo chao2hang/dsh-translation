@@ -2,12 +2,59 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {StreamingHost} from '../stream-host.mjs';
+import {StreamingHost, setupPlan} from '../stream-host.mjs';
 
 test('stream host refuses missing and malformed device selections before capture',()=>{
   const host=new StreamingHost();
   for(const request of [{},{mic:'bad id'},{output:'x'}]) assert.throws(()=>host.start(request));
   host.dispose();host.dispose();assert.equal(host.slots.local,null);
+});
+
+test('runtime setup plan picks only the script the requested capture needs',()=>{
+  const missing={python:false,bilingual:false,sensevoice:false,english:false};
+  const ready={python:true,bilingual:true,sensevoice:true,english:true};
+  assert.deepEqual(setupPlan({engines:['youdao'],preview:false},missing),{kind:'stream',args:['-CaptureOnly'],label:'音频采集环境'});
+  assert.equal(setupPlan({engines:['youdao'],preview:false},ready),null);
+  assert.equal(setupPlan({engines:['local'],language:'en',model:'auto',preview:true},ready),null);
+  assert.deepEqual(setupPlan({engines:['local'],language:'en',model:'auto',preview:true},missing),{kind:'stream',args:['-CaptureOnly'],label:'音频采集环境'});
+  assert.equal(setupPlan({engines:['local'],language:'en',model:'auto',preview:false},{...missing,python:true}).kind,'english');
+  assert.equal(setupPlan({engines:['local'],language:'zh',model:'sensevoice',preview:false},{...missing,python:true}).kind,'sensevoice');
+  assert.equal(setupPlan({engines:['local'],language:'auto',model:'auto',preview:false},{...missing,python:true,sensevoice:true}),null);
+  assert.equal(setupPlan({engines:['local'],language:'zh',model:'auto',preview:false},{...missing,python:true,bilingual:true}),null);
+});
+
+test('runtime setup runs in the background and exposes progress, success and missing Python errors',async()=>{
+  const child=new EventEmitter();
+  child.stdout=new PassThrough();
+  child.stderr=new PassThrough();
+  child.pid=12345;
+  const calls=[];
+  const missing={python:false,bilingual:false,sensevoice:false,english:false};
+  const host=new StreamingHost({
+    checkPython:async()=>{},
+    spawnSetup:(file,args)=>{calls.push({file,args});return child;},
+    readRuntime:()=>missing,
+  });
+  const started=await host.prepareRuntime({engines:['local'],language:'zh',model:'auto'});
+  assert.equal(started.needed,true);
+  assert.equal(started.setup.status,'running');
+  assert.match(calls[0].file,/setup-stream\.ps1$/);
+  assert.equal(host.runtimeState().setup.label,'中英双语识别环境');
+  child.stdout.write('[translator] 正在下载模型文件：tokens.txt\n');
+  assert.equal(host.runtimeState().setup.detail,'正在下载模型文件：tokens.txt');
+  child.emit('close',0,null);
+  assert.equal(host.runtimeState().setup.status,'done');
+  host.dispose();
+
+  const noPython=new StreamingHost({
+    checkPython:async()=>{throw new Error('not found');},
+    readRuntime:()=>missing,
+  });
+  const failed=await noPython.prepareRuntime({engines:['local'],language:'zh',model:'auto'});
+  assert.equal(failed.setup.status,'error');
+  assert.match(failed.setup.error,/Python 3\.11/);
+  assert.match(failed.setup.error,/无需手动执行脚本/);
+  noPython.dispose();
 });
 test('session cursor is isolated, bounded replay recovers latest utterance and ignores older events',()=>{
   const h=new StreamingHost();h.slots.local={id:'fixture',seq:4,ended:false,events:[{seq:3,kind:'warning'},{seq:4,kind:'partial'}],levels:{mic:0},snapshot:new Map([['mic:1',{seq:2,kind:'final'}],['mic:2',{seq:4,kind:'partial'}]])};

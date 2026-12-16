@@ -2,7 +2,7 @@
     - id: dsh-translation
       name: dsh-translation
       config:
-        translationApiBase: 'https://translation.bj.nomsg.cn/v1'
+        translationApiBase: ''
         translationApiKey: 'xxxxx'
         translationModel: 'Hy-MT2-1.8B'
         translationBackend: 'custom'

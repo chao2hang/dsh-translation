@@ -9,6 +9,14 @@ The panel has two tabs:
 - **Text translation**: type or paste text, pick source/target language, translate through the configured Chat Completions endpoint.
 - **Meeting translation**: pick a mic, a playback device, or both; live captions with per-sentence translation.
 
+## Interface and theme
+
+- A shared top bar contains the **输入翻译 / 会议翻译** tabs on the left and the settings entry on the right. The two modes do not share a toolbar.
+- **输入翻译** puts a page heading above a full-height workbench: the language direction and action bar sit on top, with source and answer side by side in the middle and stacked at narrow widths. History and the glossary open from the action bar.
+- **会议翻译** puts a compact session control card under the page heading: start/stop, current session status, copy and export. The next row holds the audio source, inline device selects, recognition engine, direction, translation backend, recent meetings and the audio-device entry. The caption stream below is either a centered empty state or searchable captions.
+- **翻译设置** keeps the **音频设备 / 术语词库 / 翻译接口** tabs. The Python runtime state is shown on both the meeting surface and the audio-device tab; a missing runtime can be prepared with one click and is also prepared automatically with visible progress when recognition starts.
+- Theme follows DSH automatically: the host toggles `data-ds-dark-theme` on `<body>`, and the plugin reads host tokens such as `--dsw-alias-*` and `--dsw-specific-input-major` so light and dark backgrounds, text and borders match DSH. There is no separate theme switch; a standalone browser preview falls back to equivalent light/dark colors.
+
 The recognition engine is chosen in the meeting toolbar before starting: **local** (default, the on-device model paths below, selected by the translation-direction dropdown) or **Youdao** (the desktop client's simultaneous-interpretation channel, reusing the signed-in account and returning translations with the transcript). Local recognition uses three model paths:
 
 | Direction | Recognition | Finalization | Badge |
@@ -42,7 +50,7 @@ There is no segment-recognition toggle and no recognition-language / chunk-inter
 
 The plugin config only carries the translation endpoint defaults:
 
-- `translationApiBase` — e.g. `https://translation.bj.nomsg.cn/v1`
+- `translationApiBase` — empty by default; set it to your own OpenAI-compatible endpoint in the panel
 - `translationApiKey` — empty by default; the panel's 翻译接口 tab stores the effective key per user
 - `translationModel` — e.g. `Hy-MT2-1.8B`
 - `translationBackend` — `custom` (the endpoint above) or `youdao`
@@ -68,13 +76,19 @@ A corrupt settings file is never replaced silently: reading it fails with the fi
 
 ## Local recognition setup
 
-Run, from PowerShell in the repository root, whichever paths you need:
+Meeting recognition prepares its runtime automatically the first time it starts, or whenever the model required by the selected engine/option is missing. There is no setup script for the user to run: preparation shows progress, can be cancelled, and then continues starting recognition automatically.
+
+The only prerequisite is Python 3.11 x64 on the system (`py -3.11` must work). The plugin does not bundle or install Python; when it is missing, the panel explains how to install it and offers a retry. Youdao recognition still prepares the local audio-capture environment automatically, but does not download local recognition models.
+
+The scripts below are invoked automatically by the plugin; they can also be run manually from PowerShell in the repository root for troubleshooting or offline pre-installation:
 
 - `./setup-stream.ps1` — bilingual streaming model and runtime dependencies.
 - `./setup-english.ps1` — English vosk + Whisper models and dependencies.
 - `./setup-sensevoice.ps1` — SenseVoice (240 MB int8) and the silero endpointing model for Cantonese / multilingual meetings; set `$env:SENSEVOICE_BASE` to a mirror when Hugging Face is unreachable.
 
 All three create and reuse the same venv at `~/.dsh/translator/eval-venv/Scripts/python.exe`; the legacy `stream-venv` from older releases is still accepted as a fallback, so an installed machine keeps working without reinstalling. Python 3.11 x64 (`py -3.11`) and network access to PyPI / Hugging Face are needed once. Nothing is downloaded at capture time.
+
+Python 3.11 x64 is a hard requirement for both local and Youdao meeting recognition. The plugin does not bundle or install Python. Even Youdao recognition captures audio through the local Python worker; it only skips loading the local recognition models. The meeting surface keeps its 运行环境 notice visible and automatically installs a missing `eval-venv` and required models when recognition starts.
 
 Files under `~/.dsh/translator/`:
 
@@ -90,14 +104,14 @@ Files under `~/.dsh/translator/`:
 | `youdao-session.json` | cached Youdao credentials (plaintext cookies / ydtoken) |
 | `logs/diagnostic.jsonl` | rolling diagnostic log (512 KiB, then `.1`); lifecycle fields, status codes and a truncated response excerpt only — no audio |
 
-Starting a session with a missing venv or a required model fails with a message naming the exact script to run (`setup-stream.ps1`, or `setup-english.ps1` for the English path). The Cantonese model is optional: without `sensevoice/models/sensevoice-onnx/model.int8.onnx`, `auto:zh-CN` silently falls back to the bilingual Zipformer instead of failing — Cantonese quality just returns to the old level.
+Starting a session with a missing venv or required model automatically runs the matching setup and continues afterwards. The Cantonese model is optional: without `sensevoice/models/sensevoice-onnx/model.int8.onnx`, `auto:zh-CN` silently falls back to the bilingual Zipformer instead of failing — Cantonese quality just returns to the old level.
 
 
 ## Usage
 
 1. Open the translator panel and switch to 会议翻译.
 2. Choose the audio source and devices (mics and WASAPI loopback outputs are listed; dual capture is best with headphones — captions are labelled by source, not by speaker).
-3. Pick the translation direction and recognition engine (local / Youdao), then press 开始实时识别. The button becomes 取消加载 while the worker starts.
+3. Pick the translation direction and recognition engine (local / Youdao), then press 开始实时识别. On first use or when a required model is missing, the button becomes 取消准备 while the runtime is prepared automatically and then continues starting.
 4. Speak; finalized sentences are translated in order. Failed sentences can be retried per row.
 5. Press 停止识别 to finish. Export (TXT / Markdown / SRT) and copy include finalized text only.
 

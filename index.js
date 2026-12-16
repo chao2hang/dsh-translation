@@ -108,7 +108,7 @@ export const name = 'translator'
  * chosen per session in the panel, so provider/language/chunk/record flags are gone.
  */
 export const Config = Schema.object({
-  translationApiBase: Schema.string().default('https://translation.bj.nomsg.cn/v1'),
+  translationApiBase: Schema.string().default(''),
   translationApiKey: Schema.string().default(''),
   translationModel: Schema.string().default('Hy-MT2-1.8B'),
   /** 'custom' uses the endpoint above; 'youdao' reuses the signed-in YoudaoDict client. */
@@ -192,6 +192,9 @@ class TranslatorController extends Service {
   }
 
   async streamDevices() { return JSON.stringify(await this.streaming.devices()) }
+  async streamRuntime() { return JSON.stringify(this.streaming.runtimeState()) }
+  async streamPrepare(request) { return JSON.stringify(await this.streaming.prepareRuntime(JSON.parse(request))) }
+  streamSetupCancel() { this.streaming.cancelSetup(); return 'ok' }
   async glossary() { return JSON.stringify(await readTerms()) }
   async saveGlossary(request) { return JSON.stringify(await saveTerms(JSON.parse(request))) }
   async streamStart(request) { return this.streaming.start({...JSON.parse(request),terms:await readTerms()}) }

@@ -197,8 +197,8 @@ class ResultValue {
     const meetingRemote = createTypertRemoteInfo({
       package: 'dsh-translation',
       methods: {
-        ...Object.fromEntries(['glossary','saveGlossary','streamDevices','streamStart','streamHeartbeat','streamPoll','streamStop','streamSwitch'].map(method => [`translator/${method}`,{
-          service:'translatorController',invocation:{kind:'direct'},parameters:['streamDevices','glossary'].includes(method)?[]:[parameter('request',()=>zod.z.string(),{type:'string'})],
+        ...Object.fromEntries(['glossary','saveGlossary','streamDevices','streamRuntime','streamSetupCancel','streamPrepare','streamStart','streamHeartbeat','streamPoll','streamStop','streamSwitch'].map(method => [`translator/${method}`,{
+          service:'translatorController',invocation:{kind:'direct'},parameters:['streamDevices','glossary','streamRuntime','streamSetupCancel'].includes(method)?[]:[parameter('request',()=>zod.z.string(),{type:'string'})],
           result:{mode:'strict',typeSymbol:'dsh-translation#StreamWire',create:()=>zod.z.string(),jsonSchema:{type:'string'}}} ])),
         'translator/apiSettings': { service:'translatorController', invocation:{kind:'direct'}, parameters:[], result:publicApiResult },
         'translator/resetApiSettings': { service:'translatorController', invocation:{kind:'direct'}, parameters:[], result:publicApiResult },
@@ -396,6 +396,13 @@ class ResultValue {
         engine: (() => {
           try { return localStorage.getItem('translator.stream.engine') === 'youdao' ? 'youdao' : 'local'; } catch { return 'local'; }
         })(),
+        runtime: {
+          python: false,
+          bilingual: false,
+          sensevoice: false,
+          english: false,
+          setup: { status: 'idle', label: '', detail: '', error: '' },
+        },
         speech: { connected: false, remainTime: 0, error: '' },
         phase: 'idle',
         notice: '',
@@ -565,6 +572,89 @@ class ResultValue {
           emit();
         } catch (e) {
           if (!disposed) { stream.devicesLoaded = true; stream.notice = e.message; emit(); }
+        }
+      };
+
+      const applyRuntime = (info) => {
+        if (!info || typeof info !== 'object') return;
+        const setup = info.setup && typeof info.setup === 'object' ? info.setup : stream.runtime.setup;
+        stream.runtime = { ...stream.runtime, ...info, setup };
+      };
+
+      const refreshRuntime = async () => {
+        const info = JSON.parse(await rpc('streamRuntime'));
+        if (!disposed) {
+          applyRuntime(info);
+          emit();
+        }
+        return info;
+      };
+
+      // Poll the host-side installer until it finishes. The caller may abandon the wait
+      // (for example by pressing Stop while starting); then the setup process is cancelled
+      // so a cancelled recognition session never leaves an unexpected download behind.
+      const waitForRuntime = async (sessions) => {
+        while (!disposed) {
+          if (sessions && (sessions.some(s => s.cancel) || !activeStreams.length)) {
+            await rpc('streamSetupCancel').catch(() => {});
+            return false;
+          }
+          const info = await refreshRuntime();
+          const status = info?.setup?.status;
+          if (status === 'running') {
+            await new Promise(r => setTimeout(r, 900));
+            continue;
+          }
+          if (status === 'error') throw new Error(info.setup.error || '运行环境准备失败');
+          if (status === 'idle') {
+            if (sessions?.some(s => s.cancel) || !activeStreams.length) return false;
+            throw new Error('运行环境准备已取消');
+          }
+          if (status === 'done') {
+            await refreshRuntime().catch(() => {});
+            await refreshDevices();
+            return true;
+          }
+          return true;
+        }
+        return false;
+      };
+
+      const ensureRuntime = async (request, sessions = null) => {
+        const result = JSON.parse(await rpc('streamPrepare', JSON.stringify(request)));
+        if (disposed) return false;
+        if (result.setup) {
+          applyRuntime({ ...stream.runtime, setup: result.setup });
+          emit();
+        }
+        if (!result.needed) {
+          await refreshRuntime().catch(() => {});
+          return true;
+        }
+        return waitForRuntime(sessions);
+      };
+
+      const prepareRuntime = async () => {
+        if (disposed || stream.phase !== 'idle') return;
+        const engines = streamPanes();
+        const [language] = langPairFor('local', stream.langPair).split(':');
+        stream.notice = '正在检查运行环境…';
+        emit();
+        try {
+          const ok = await ensureRuntime({ engines, language, model: stream.model, preview: false });
+          if (!disposed && ok) stream.notice = '运行环境已准备完成';
+        } catch (e) {
+          if (!disposed) stream.notice = e?.message || '运行环境准备失败';
+        } finally {
+          if (!disposed) emit();
+        }
+      };
+      const cancelRuntimeSetup = async () => {
+        try {
+          await rpc('streamSetupCancel');
+        } finally {
+          await refreshRuntime().catch(() => {});
+          if (!disposed) emit();
         }
       };
 
@@ -762,7 +852,7 @@ class ResultValue {
         // start a second stream whose failure clears the slot, and strand the first one with a
         // dead stop button and an open microphone (the loser must never own the slot).
         const engines = preview ? ['local'] : streamPanes();
-        const sessions = engines.map(engine => ({ engine, id: '', cancel: false, beat: null, beating: false, preview, started: false }));
+        const sessions = engines.map(engine => ({ engine, id: '', cancel: false, beat: null, beating: false, preview, started: false, setupWaiting: false }));
         activeStreams = sessions;
         stream.previewing = preview;
         stream.phase = 'starting';
@@ -785,6 +875,21 @@ class ResultValue {
             stream.speech = speech;
             if (stream.engine === 'youdao' && stream.mode === 'both') stream.mode = 'mic';
           }
+          // First use installs the Python capture runtime and the selected model in the
+          // background. This is deliberately before the transcript reset so a failed setup
+          // leaves the current meeting intact.
+          const [language] = langPairFor('local', stream.langPair).split(':');
+          for (const s of sessions) s.setupWaiting = true;
+          const ready = await ensureRuntime({ engines, language, model: stream.model, preview }, sessions);
+          for (const s of sessions) s.setupWaiting = false;
+          if (!ready || disposed || !activeStreams.length || sessions.some(s => s.cancel)) {
+            for (const s of sessions) s.cancel = true;
+            activeStreams = [];
+            stream.phase = 'idle';
+            stream.notice = '已取消 · 运行环境未准备';
+            emit();
+            return;
+          }
           if (!preview) {
             stream.folded = 0;
             if (stream.rows.length) {
@@ -797,6 +902,14 @@ class ResultValue {
             sessionStart = Date.now();
           }
           await Promise.all(sessions.map(runSession));
+        } catch (e) {
+          if (!disposed) {
+            for (const s of sessions) s.cancel = true;
+            activeStreams = [];
+            stream.phase = 'idle';
+            stream.notice = e?.message || '运行环境准备失败';
+            emit();
+          }
         } finally {
           activeStreams = [];
           stream.previewing = false;
@@ -819,12 +932,16 @@ class ResultValue {
         if (!all.length) return;
         const started = all.filter(s => s.id);
         if (!started.length) {
+          if (all.some(s => s.setupWaiting)) {
+            await rpc('streamSetupCancel').catch(() => {});
+            await refreshRuntime().catch(() => {});
+          }
           for (const s of all) s.cancel = true;
           activeStreams = [];
           stream.phase = 'idle';
           stream.levels = {};
           stream.previewing = false;
-          stream.notice = '已取消 · 模型未加载';
+          stream.notice = '已取消';
           emit();
           return;
         }
@@ -989,6 +1106,7 @@ class ResultValue {
               try { localStorage.setItem('translator.stream.lang', pair); } catch {}
             }
             if (!stream.devices.length) void refreshDevices();
+            void refreshRuntime().catch(() => {});
             void loadBackend();
             if (stream.engine === 'youdao') void rpc('youdaoSpeech').then(speech => { if (!disposed) { stream.speech = speech; emit(); } }).catch(() => {});
           } else {
@@ -1102,6 +1220,9 @@ class ResultValue {
           emit();
         },
         refreshDevices,
+        refreshRuntime,
+        prepareRuntime,
+        cancelRuntimeSetup,
         startStream,
         stopStream,
         translateRow,
@@ -1232,12 +1353,39 @@ class ResultValue {
           h('button', { className: 'mt-btn', title: row.failure, onClick: () => onRetry(row) }, '重试翻译')));
     });
 
+    function PythonRequirement({runtime, onPrepare, onCancel, busy}) {
+      const setup = runtime?.setup || {};
+      const running = setup.status === 'running';
+      const message = running
+        ? (setup.detail || '正在准备运行环境…')
+        : setup.status === 'error'
+          ? setup.error
+          : !runtime?.python
+            ? '首次开始识别时会自动准备运行环境（需要 Python 3.11 和网络）；也可以现在开始准备。'
+            : '识别运行环境已就绪；切换到未安装的模型时会自动下载。';
+      const showAction = onPrepare && !running && (!runtime?.python || setup.status === 'error');
+      return h('div', { className: 'mt-runtime-note', role: 'status', 'aria-live': 'polite' },
+        h('strong', null, '运行环境'),
+        h('span', null, message),
+        running && onCancel && h('button', {
+          type: 'button',
+          className: 'mt-runtime-action',
+          onClick: onCancel,
+        }, '取消准备'),
+        showAction && h('button', {
+          type: 'button',
+          className: 'mt-runtime-action',
+          disabled: busy,
+          onClick: onPrepare,
+        }, setup.status === 'error' ? '重试准备' : '立即准备'));
+    }
+
     function StreamPanel({remote, store, openSettingsRef, dialogHost}) {
       const { stream, text: textState } = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
-      const { devices, devicesLoaded, mode, mic, output, langPair, model, engine, speech, phase, notice, levels, rows, query, exportFmt, previewing, history, folded } = stream;
+      const { devices, devicesLoaded, mode, mic, output, langPair, model, engine, speech, phase, notice, levels, rows, query, exportFmt, previewing, history, folded, runtime } = stream;
       const english = langPair.startsWith('en:');
       function exportText(){const text=formatTranscript(rows, exportFmt);const ext=exportFmt==='md'?'md':exportFmt==='srt'?'srt':'txt';const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`meeting-transcript.${ext}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-      const settingsDialog=useRef(null), list=useRef(null), following=useRef(true);
+      const settingsDialog=useRef(null), historyDialog=useRef(null), list=useRef(null), following=useRef(true);
       const [settingsTab,setSettingsTab]=useState('audio');
       // Bumped on every open of the 翻译接口 tab so the dialog re-reads the config instead of
       // rendering the copy it loaded at mount (the toolbar may have switched the backend since).
@@ -1277,7 +1425,6 @@ class ResultValue {
         frozenStart.current = Math.max(0, frozenStart.current - ROW_WINDOW);
         setWindowCount(count => count + ROW_WINDOW);
       };
-      const langLabel = LANG_PAIRS.find(([k]) => k === langPair)?.[1] || '英文 → 中文';
       // A pinned model that fights the direction is allowed but almost always a mistake: English
       // audio read by the bilingual model, or Mandarin read by the English-only chain.
       const modelHint = engine === 'youdao' ? ''
@@ -1291,6 +1438,20 @@ class ResultValue {
       const activeSourceSummary = mode === 'both'
         ? `${deviceLabel('mic', mic)} + ${deviceLabel('output', output)}`
         : deviceLabel(mode, mode === 'mic' ? mic : output);
+      const deviceSelect = (k) => {
+        const items = devices.filter(x => x.source === k);
+        const value = k === 'mic' ? mic : output;
+        const options = items.map(x => h('option', { key: x.id, value: x.id }, x.name));
+        if (!items.length) options.unshift(h('option', { key: '', value: '' }, '未检测到设备'));
+        else if (!items.some(x => x.id === value)) options.unshift(h('option', { key: '', value: '' }, '选择设备'));
+        return h('select', {
+          'aria-label': k === 'mic' ? '我的麦克风设备' : '系统声音设备',
+          title: '选择音频设备',
+          value: value || '',
+          disabled: phase === 'starting' || phase === 'stopping' || !items.length,
+          onChange: e => k === 'mic' ? store.setStreamMic(e.target.value) : store.setStreamOutput(e.target.value),
+        }, options);
+      };
       const openSettings = useCallback((tab) => {
         selectTab(tab);
         // Re-read the device list every time the picker opens: a headset paired after start-up
@@ -1311,8 +1472,22 @@ class ResultValue {
           copyTimer.current = setTimeout(() => setCopied(false), 1800);
         } catch (e) { store.setStreamNotice(e?.message || '复制失败'); }
       };
-      const dialogEl = h('dialog',{className:'mt-device-dialog',ref:settingsDialog,'aria-label':'翻译设置',onCancel:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();},onClose:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();store.refreshSpeech();}},
-          h('header',{className:'mt-header'},h('strong',null,'翻译设置'),h('span',{className:'mt-spacer'}),h('button',{className:'mt-btn',onClick:()=>settingsDialog.current.close()},'完成')),
+      const setupRunning = runtime?.setup?.status === 'running';
+      const consoleState = setupRunning
+        ? (runtime.setup.detail || '正在准备运行环境')
+        : phase === 'recording'
+        ? (previewing ? '正在试听电平' : engine === 'youdao' ? '有道识别中' : engine === 'dual' ? '双引擎识别中' : '本地识别中')
+        : phase === 'starting'
+        ? (previewing ? '正在加载模型' : engine === 'youdao' ? '正在连接有道' : '正在加载模型')
+        : phase === 'stopping'
+        ? '正在定稿'
+        : !devicesLoaded ? '正在检查音频设备'
+        : unavailable ? '未检测到可用音频设备'
+        : engine === 'youdao' && !speech.connected ? '有道识别未连接'
+        : '准备就绪';
+      const importantNotice = !setupRunning && stream.notice && !['已停止 · 模型已释放', '已停止 · 有道连接已断开', '已取消 · 模型未加载', '已取消'].includes(stream.notice) ? stream.notice : '';
+      const dialogEl = h('dialog',{className:'mt-dialog mt-device-dialog',ref:settingsDialog,'aria-label':'翻译设置',onCancel:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();},onClose:()=>{if(previewing&&(phase==='recording'||phase==='starting'))void store.stopStream();store.refreshSpeech();}},
+          h('header',{className:'mt-header'},h('strong',null,'翻译设置'),h('span',{className:'mt-spacer'}),h('button',{type:'button',className:'mt-btn mt-quiet',onClick:()=>settingsDialog.current.close()},'完成')),
           h('div',{className:'mt-settings-tabs',role:'tablist','aria-label':'设置分类'},[['audio','音频设备'],['terms','术语词库'],['api','翻译接口']].map(([id,label])=>h('button',{key:id,id:`${tabsId}-${id}`,type:'button',role:'tab','aria-controls':`${tabsId}-${id}-panel`,'aria-selected':settingsTab===id,tabIndex:settingsTab===id?0:-1,onClick:()=>selectTab(id),onKeyDown:e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const idx=tabIds.indexOf(id);const next=e.key==='Home'?tabIds[0]:e.key==='End'?tabIds[tabIds.length-1]:tabIds[(idx+(e.key==='ArrowRight'?1:tabIds.length-1))%tabIds.length];selectTab(next);e.currentTarget.ownerDocument.getElementById(`${tabsId}-${next}`)?.focus();}},label))),
           h('section',{role:'tabpanel',id:`${tabsId}-audio-panel`,'aria-labelledby':`${tabsId}-audio`,hidden:settingsTab!=='audio'},
         h('div',{className:'mt-source'},h('div',{className:'mt-source-grid'},
@@ -1323,64 +1498,102 @@ class ResultValue {
           h('small',null,'语音在本机识别，定稿文本会发往翻译接口。双路建议佩戴耳机。')),
           h('div',{className:'mt-status'},h('button',{type:'button',className:'mt-btn',onClick:store.refreshDevices},'刷新设备'),h('button',{type:'button',className:'mt-btn',title:engine==='youdao'?'有道识别不支持试听电平':undefined,disabled:phase==='idle'?(unavailable||engine==='youdao'):(!previewing||phase==='stopping'),onClick:()=>phase==='idle'?store.startStream(true):store.stopStream()},phase!=='idle'&&previewing?(phase==='starting'?'取消试听':'停止试听'):'试听电平'))),
           h('section',{role:'tabpanel',id:`${tabsId}-terms-panel`,'aria-labelledby':`${tabsId}-terms`,hidden:settingsTab!=='terms'},h(GlossaryForm,{remote})),
-          h('section',{role:'tabpanel',id:`${tabsId}-api-panel`,'aria-labelledby':`${tabsId}-api`,hidden:settingsTab!=='api'},h(ApiForm,{remote,store,epoch:apiEpoch})));
+          h('section',{role:'tabpanel',id:`${tabsId}-api-panel`,'aria-labelledby':`${tabsId}-api`,hidden:settingsTab!=='api'},h(ApiForm,{remote,store,epoch:apiEpoch})),
+          h(PythonRequirement, { runtime, onPrepare: () => void store.prepareRuntime(), onCancel: () => void store.cancelRuntimeSetup(), busy: phase !== 'idle' || setupRunning }));
+      const historyDialogEl = h('dialog', { className: 'mt-dialog mt-history-dialog', ref: historyDialog, 'aria-label': '最近会议记录' },
+        h('header', { className: 'mt-header' },
+          h('strong', null, '最近会议记录'),
+          h('span', { className: 'mt-spacer' }),
+          h('button', { type: 'button', className: 'mt-btn mt-quiet', onClick: () => historyDialog.current?.close() }, '完成')),
+        h('div', { className: 'mt-meeting-history' },
+          !history.length
+            ? h('p', { className: 'mt-empty' }, '暂无会议记录')
+            : history.map(item => h('article', { key: item.id, className: 'mt-meeting-history-item' },
+                h('div', { className: 'mt-meeting-history-meta' },
+                  h('strong', null, new Date(item.at).toLocaleTimeString()),
+                  h('span', null, `${item.count} 条`)),
+                h('p', { title: item.preview }, item.preview || '（无预览）'),
+                h('button', {
+                  type: 'button',
+                  className: 'mt-btn',
+                  onClick: () => {
+                    historyDialog.current?.close();
+                    store.viewStreamHistory(item);
+                  },
+                }, '查看')))));
       return h('div', { className: 'mt-meeting-stage' },
-        dialogHost ? createPortal(dialogEl, dialogHost) : dialogEl,
-        h('div', { className: 'mt-stage-inner' },
-          h('div', { className: 'mt-pagehead' },
-            h('h2', null, '会议翻译'),
-            h('p', null, '实时语音识别并翻译，识别可选本机模型或有道（复用有道词典登录态），定稿后支持搜索、复制与多格式导出。')),
-          h('div', { className: 'mt-card mt-stream-card' },
-            h('div', { className: 'mt-card-head' },
-              h('div', { className: 'mt-toolbar-group' },
-                phase==='idle'?h('button',{className:'mt-btn mt-primary',disabled:unavailable,onClick:()=>store.startStream(false)},iconMic(15),'开始实时识别'):h('button',{className:'mt-btn mt-danger',disabled:phase==='stopping',onClick:store.stopStream},iconStop(15),phase==='stopping'?'正在定稿…':phase==='starting'?(stream.engine==='youdao'?'取消连接':'取消加载'):'停止识别'),
-                h('div',{className:'mt-seg',role:'group','aria-label':'声音来源'},[['mic','麦克风'],['output','系统声音'],['both','双路']].map(([id,label])=>h('button',{key:id,type:'button','aria-pressed':mode===id,title:id==='both'&&engine==='youdao'?'有道识别只支持一路音源':undefined,disabled:phase==='starting'||phase==='stopping'||(id==='both'&&engine==='youdao'),onClick:()=>store.setStreamMode(id)},label))),
-                h('span',{className:'mt-tool-label','aria-hidden':'true'},'识别引擎'),
-                h('select',{className:'mt-engine-select','aria-label':'识别引擎',title:phase!=='idle'?'录制中不可切换识别引擎：本地与有道使用不同的采集通道，需要重启会话':'本地识别完全离线；有道识别复用有道词典的登录态',disabled:phase!=='idle',value:engine,onChange:e=>store.setStreamEngine(e.target.value)},h('option',{value:'local'},'本地识别'),h('option',{value:'youdao'},'有道识别')),
-                engine==='youdao'&&!speech.connected&&h('button',{type:'button',className:'mt-engine-note',title:'点击重新检查有道登录状态','aria-label':'有道识别未连接，点击重新检查登录状态',onClick:()=>store.refreshSpeech()},'有道未连接'),
-                engine==='youdao'&&speech.connected&&speech.remainTime>0&&speech.remainTime<3600&&h('span',{className:'mt-engine-note',title:'有道识别的剩余可用时长（来自有道词典账号）'},`有道可用 ${Math.max(1,Math.round(speech.remainTime/60))} 分钟`),
-                h('select',{'aria-label':'翻译方向',disabled:phase==='starting'||phase==='stopping'||(phase==='recording'&&engine==='youdao'),title:phase==='recording'?(engine==='youdao'?'有道识别在连接时固定语言，录制中不可切换':'录制中可切换：识别模型会热切换，译文从下一句起生效'):undefined,value:langPair,onChange:e=>store.setStreamLangPair(e.target.value)},LANG_PAIRS.map(([v,l])=>h('option',{key:v,value:v,disabled:engine==='youdao'&&v==='auto:zh-CN'},l))),
-                h('span',{className:'mt-tool-label','aria-hidden':'true'},'翻译接口'),
-                h('select',{className:'mt-backend-select','aria-label':'会议翻译接口',title:engine==='youdao'?'有道识别自带译文，不调用独立翻译接口':'定稿文本发往哪个后端翻译，与设置面板共用同一份配置',value:textState.backend||'custom',disabled:engine==='youdao'||textState.backendBusy||!textState.backend,onChange:e=>void store.setTextBackend(e.target.value)},h('option',{value:'custom'},'自建接口'),h('option',{value:'youdao'},'有道翻译')),
-                phase==='recording' && ['mic','output'].filter(k=>mode==='both'||mode===k).map(k=>h('meter',{key:k,className:'mt-meter-mini','aria-label':`${modeNames[k]}音量`,min:0,max:1,value:Math.min(1,(levels[k]||0)*4)}))),
-              h('div', { className: 'mt-toolbar-group' },
-                failedRows.length>0 && h('button',{className:'mt-btn',onClick:retryAllFailed},`重试失败 (${failedRows.length})`),
-                h('button',{className:'mt-btn mt-quiet',disabled:!hasFinal,onClick:()=>void copyText()},copied?'已复制':'复制全文'),
-                h('select',{'aria-label':'导出格式',value:exportFmt,disabled:!hasFinal,onChange:e=>store.setStreamExportFmt(e.target.value)},[['txt','TXT'],['md','Markdown'],['srt','SRT']].map(([v,l])=>h('option',{key:v,value:v},l))),
-                h('button',{className:'mt-btn',disabled:!hasFinal,onClick:exportText},iconDownload(14),'导出定稿'),
-                rows.length>0 && h('button',{className:'mt-btn mt-quiet',disabled:phase!=='idle',onClick:store.clearStreamRows},iconTrash(14),'清空'))),
-            textState.backendNotice && h('p',{className:'mt-backend-note',role:'status'},textState.backendNotice),
-            rows.length>0 && h('div',{className:'mt-search-bar'},
-              h('input',{type:'search','aria-label':'搜索字幕',placeholder:'搜索原文或译文…',value:query,onChange:e=>store.setStreamQuery(e.target.value)}),
-              needle && h('small',null,`匹配 ${visibleRows.length} / ${rows.length} 条`)),
-            folded>0 && h('div',{className:'mt-folded-note',role:'status','aria-live':'polite'},
-              `已折叠更早的 ${folded} 行：超出单场 2000 行上限的最旧记录已移出面板，导出文件不含这些行。`),
-            h('div',{className:'mt-entries',ref:list,tabIndex:0,'aria-label':'会议字幕',onScroll:e=>{const el=e.currentTarget;following.current=el.scrollHeight-el.clientHeight-el.scrollTop<=8;}},
-              windowStart>0 && h('div',{className:'mt-earlier-bar'},
-                h('button',{className:'mt-btn',onClick:loadEarlier},`载入更早的 ${windowStart} 行`)),
-              !rows.length && (phase==='starting'
-                ? h('div',{className:'mt-ready-card'},
-                    h('h3',null,stream.engine==='youdao'?'正在连接有道识别…':'正在加载语音模型…'),
-                    h('p',null,stream.engine==='youdao'?'正在用有道词典的登录态建立识别连接，连上后自动开始转写。':'正在把本机识别模型载入内存，载入完成后自动开始转写。'))
-                : phase==='recording'
-                ? h('div',{className:'mt-ready-card'},h('h3',null,'正在监听，等待语音…'),h('p',null,`当前监听：${modeNames[mode]}（${activeSourceSummary}）`),['mic','output'].filter(k=>mode==='both'||mode===k).map(k=>h('meter',{key:k,'aria-hidden':true,title:`${modeNames[k]}音量`,min:0,max:1,value:Math.min(1,(levels[k]||0)*4)})))
-                : h('div',{className:'mt-ready-card'},
-                    h('h3',null,!devicesLoaded?'正在检查音频设备…':unavailable?'未检测到可用音频设备':stream.engine==='youdao'?(speech.connected?'有道识别已就绪':'有道识别尚未连接'):'未加载语音模型（按需加载）'),
-                    h('p',null,!devicesLoaded?'正在读取本机音频输入与回环设备列表…':unavailable?'请连接麦克风或检查音频设置后刷新设备列表。':(stream.engine==='youdao'?'点击上方「开始实时识别」后通过有道词典客户端的登录态实时识别，每句定稿需数秒，识别结果自带译文。':'语音模型尚未加载到内存；点击上方「开始实时识别」后会在本地加载模型并实时识别、翻译。')),
-                    h('div',{className:'mt-ready-meta'},
-                      h('div',{className:'mt-ready-item'},h('small',null,'声音来源'),h('strong',null,modeNames[mode])),
-                      h('div',{className:'mt-ready-item'},h('small',null,'当前设备'),h('strong',{title:activeSourceSummary},activeSourceSummary)),
-                      h('div',{className:'mt-ready-item'},h('small',null,'翻译方向'),h('strong',null,langLabel))),
-                    h('div',{className:'mt-ready-actions'},
-                      h('button',{className:'mt-btn mt-quiet',onClick:()=>openSettings('audio')},'更换音频设备'),
-                      h('button',{className:'mt-btn mt-quiet',onClick:()=>openSettings('terms')},'管理会议术语'),
-                      h('button',{className:'mt-btn mt-quiet',onClick:()=>openSettings('api')},'配置翻译接口')),
-                    history.length>0 && h('div',{className:'mt-history'},
-                      h('small',null,'最近会议记录'),
-                      history.slice(0,4).map(item=>h('div',{key:item.id,className:'mt-history-item'},
-                        h('span',{title:item.preview},`${new Date(item.at).toLocaleTimeString()} · ${item.count} 条 · ${item.preview}`),
-                        h('button',{className:'mt-btn mt-quiet',onClick:()=>store.viewStreamHistory(item)},'查看')))))),
-              windowedRows.map(row=>h(TranscriptEntry,{key:row.key,row,english,onRetry:store.translateRow}))))));
+        dialogHost ? createPortal(h(React.Fragment, null, dialogEl, historyDialogEl), dialogHost) : h(React.Fragment, null, dialogEl, historyDialogEl),
+        h('div', { className: 'mt-stage-inner mt-meeting-inner' },
+          h('div', { className: 'mt-page-head' },
+            h('h1', null, '会议翻译'),
+            h('p', null, '实时识别语音并翻译，定稿后支持搜索、复制与导出。')),
+          h('section', { className: 'mt-console', 'aria-label': '会议识别控制' },
+            h('div', { className: 'mt-console-main' },
+              phase==='idle'
+                ? h('button', { className: 'mt-btn mt-primary mt-start-btn', disabled: unavailable || setupRunning, onClick: () => store.startStream(false) }, iconMic(16), setupRunning ? '正在准备运行环境…' : '开始实时识别')
+                : h('button', { className: 'mt-btn mt-primary mt-start-btn', disabled: phase === 'stopping', onClick: store.stopStream }, iconStop(15), phase === 'stopping' ? '正在定稿…' : phase === 'starting' ? (setupRunning ? '取消准备' : stream.engine === 'youdao' ? '取消连接' : '取消加载') : '停止识别'),
+              h('div', { className: 'mt-console-readout' },
+                h('strong', { className: 'mt-console-state' }, importantNotice || consoleState),
+                h('span', { className: 'mt-console-source', title: activeSourceSummary }, activeSourceSummary)),
+              h('div', { className: 'mt-console-actions' },
+                failedRows.length > 0 && h('button', { className: 'mt-btn', onClick: retryAllFailed }, `重试失败 (${failedRows.length})`),
+                hasFinal && h('button', { className: 'mt-btn mt-quiet', disabled: !hasFinal, onClick: () => void copyText() }, copied ? '已复制' : '复制全文'),
+                hasFinal && h('select', { 'aria-label': '导出格式', value: exportFmt, disabled: !hasFinal, onChange: e => store.setStreamExportFmt(e.target.value) }, [['txt', 'TXT'], ['md', 'Markdown'], ['srt', 'SRT']].map(([v, l]) => h('option', { key: v, value: v }, l))),
+                hasFinal && h('button', { className: 'mt-btn', disabled: !hasFinal, onClick: exportText }, iconDownload(14), '导出定稿'),
+                rows.length > 0 && h('button', { className: 'mt-btn mt-quiet', disabled: phase !== 'idle', onClick: store.clearStreamRows }, iconTrash(14), '清空'))),
+            h('div', { className: 'mt-console-controls' },
+              h('div', { className: 'mt-control-group' },
+                h('div', { className: 'mt-seg', role: 'group', 'aria-label': '声音来源' }, [['mic', '麦克风'], ['output', '系统声音'], ['both', '双路']].map(([id, label]) => h('button', { key: id, type: 'button', 'aria-pressed': mode === id, title: id === 'both' && engine === 'youdao' ? '有道识别只支持一路音源' : undefined, disabled: phase === 'starting' || phase === 'stopping' || (id === 'both' && engine === 'youdao'), onClick: () => store.setStreamMode(id) }, label))),
+                ...['mic', 'output'].filter(k => mode === 'both' || mode === k).map(k => h('label', { key: k, className: 'mt-inline-select' },
+                  h('span', null, mode === 'both' ? (k === 'mic' ? '麦克风' : '系统') : '设备'),
+                  deviceSelect(k))),
+                h('select', { className: 'mt-engine-select', 'aria-label': '识别引擎', title: phase !== 'idle' ? '录制中不可切换识别引擎：本地与有道使用不同的采集通道，需要重启会话' : '本地识别完全离线；有道识别复用有道词典的登录态', disabled: phase !== 'idle', value: engine, onChange: e => store.setStreamEngine(e.target.value) }, h('option', { value: 'local' }, '本地识别'), h('option', { value: 'youdao' }, '有道识别')),
+                engine === 'youdao' && !speech.connected && h('button', { type: 'button', className: 'mt-engine-note', title: '点击重新检查有道登录状态', 'aria-label': '有道识别未连接，点击重新检查登录状态', onClick: () => store.refreshSpeech() }, '有道未连接'),
+                engine === 'youdao' && speech.connected && speech.remainTime > 0 && speech.remainTime < 3600 && h('span', { className: 'mt-engine-note', title: '有道识别的剩余可用时长（来自有道词典账号）' }, `有道可用 ${Math.max(1, Math.round(speech.remainTime / 60))} 分钟`),
+                h('select', { 'aria-label': '翻译方向', disabled: phase === 'starting' || phase === 'stopping' || (phase === 'recording' && engine === 'youdao'), title: phase === 'recording' ? (engine === 'youdao' ? '有道识别在连接时固定语言，录制中不可切换' : '录制中可切换：识别模型会热切换，译文从下一句起生效') : undefined, value: langPair, onChange: e => store.setStreamLangPair(e.target.value) }, LANG_PAIRS.map(([v, l]) => h('option', { key: v, value: v, disabled: engine === 'youdao' && v === 'auto:zh-CN' }, l))),
+                h('select', { className: 'mt-backend-select', 'aria-label': '会议翻译接口', title: engine === 'youdao' ? '有道识别自带译文，不调用独立翻译接口' : '定稿文本发往哪个后端翻译，与设置面板共用同一份配置', value: textState.backend || 'custom', disabled: engine === 'youdao' || textState.backendBusy || !textState.backend, onChange: e => void store.setTextBackend(e.target.value) }, h('option', { value: 'custom' }, '自建接口'), h('option', { value: 'youdao' }, '有道翻译')),
+                phase === 'recording' && ['mic', 'output'].filter(k => mode === 'both' || mode === k).map(k => h('meter', { key: k, className: 'mt-meter-mini', 'aria-label': `${modeNames[k]}音量`, min: 0, max: 1, value: Math.min(1, (levels[k] || 0) * 4) }))),
+              h('div', { className: 'mt-control-group mt-control-end' },
+                history.length > 0 && h('button', { type: 'button', className: 'mt-btn mt-quiet', onClick: () => historyDialog.current?.showModal() }, iconHistory(14), `最近会议 (${history.length})`),
+                h('button', { type: 'button', className: 'mt-btn mt-quiet', onClick: () => openSettings('audio') }, iconSettings(14), '音频设备'))),
+          textState.backendNotice && h('p', { className: 'mt-backend-note', role: 'status' }, textState.backendNotice),
+          h('div', { className: 'mt-runtime-hint' },
+            h('span', null, setupRunning
+              ? (runtime.setup.detail || '正在准备运行环境…')
+              : runtime?.setup?.status === 'error'
+                ? runtime.setup.error
+                : !runtime?.python
+                  ? '首次开始识别时会自动准备运行环境（需要 Python 3.11 和网络），无需手动运行脚本。'
+                  : '识别环境已就绪；缺失的模型会在首次使用时自动准备。'),
+            setupRunning
+              ? h('button', { type: 'button', className: 'mt-runtime-action', onClick: () => void store.cancelRuntimeSetup() }, '取消准备')
+              : (!runtime?.python || runtime?.setup?.status === 'error') && h('button', {
+              type: 'button',
+              className: 'mt-runtime-action',
+              disabled: phase !== 'idle',
+              onClick: () => void store.prepareRuntime(),
+            }, runtime?.setup?.status === 'error' ? '重试准备' : '立即准备'))),
+          rows.length > 0 && h('div', { className: 'mt-search-bar' },
+            h('input', { type: 'search', 'aria-label': '搜索字幕', placeholder: '搜索原文或译文…', value: query, onChange: e => store.setStreamQuery(e.target.value) }),
+            needle && h('small', null, `匹配 ${visibleRows.length} / ${rows.length} 条`)),
+          folded > 0 && h('div', { className: 'mt-folded-note', role: 'status', 'aria-live': 'polite' },
+            `已折叠更早的 ${folded} 行：超出单场 2000 行上限的最旧记录已移出面板，导出文件不含这些行。`),
+          h('div', { className: 'mt-entries', ref: list, tabIndex: 0, 'aria-label': '会议字幕', onScroll: e => { const el = e.currentTarget; following.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 8; } },
+            windowStart > 0 && h('div', { className: 'mt-earlier-bar' },
+              h('button', { className: 'mt-btn', onClick: loadEarlier }, `载入更早的 ${windowStart} 行`)),
+            !rows.length && (phase === 'starting'
+              ? h('div', { className: 'mt-empty' },
+                  h('strong', null, setupRunning ? '正在准备运行环境…' : stream.engine === 'youdao' ? '正在连接有道识别…' : '正在加载语音模型…'),
+                  h('p', null, setupRunning ? (runtime.setup.detail || '首次使用只需等待，完成后会自动继续。') : stream.engine === 'youdao' ? '正在建立识别连接，连上后自动开始转写。' : '正在把本机模型载入内存，载入完成后自动开始转写。'))
+              : phase === 'recording'
+              ? h('div', { className: 'mt-empty' },
+                  h('strong', null, '正在监听，等待语音…'),
+                  h('p', null, `${modeNames[mode]} · ${activeSourceSummary}`),
+                  h('div', { className: 'mt-empty-meter' }, ['mic', 'output'].filter(k => mode === 'both' || mode === k).map(k => h('meter', { key: k, 'aria-hidden': true, title: `${modeNames[k]}音量`, min: 0, max: 1, value: Math.min(1, (levels[k] || 0) * 4) }))))
+              : h('div', { className: 'mt-empty' },
+                  h('strong', null, setupRunning ? '正在准备运行环境…' : !devicesLoaded ? '正在检查音频设备…' : unavailable ? '未检测到可用音频设备' : '准备就绪'),
+                  h('p', null, setupRunning ? (runtime.setup.detail || '首次使用只需等待，安装完成后会自动继续。') : !devicesLoaded ? '正在读取本机音频输入与回环设备…' : unavailable ? '请连接麦克风，或到「音频设备」中刷新并选择设备。' : (stream.engine === 'youdao' ? '点击「开始实时识别」使用有道词典登录态转写，识别结果自带译文。' : '点击「开始实时识别」，模型会在本地加载并开始转写。')))),
+            windowedRows.map(row => h(TranscriptEntry, { key: row.key, row, english, onRetry: store.translateRow })))));
     }
 
     const TEXT_SOURCE_LANGS = [
@@ -1444,7 +1657,7 @@ class ResultValue {
       };
 
       const langName = (code, list) => list.find(([k]) => k === code)?.[1] || code;
-      const historyDialogEl = h('dialog', { className: 'mt-device-dialog mt-history-dialog', ref: historyDialog, 'aria-label': '最近翻译记录' },
+      const historyDialogEl = h('dialog', { className: 'mt-dialog mt-history-dialog', ref: historyDialog, 'aria-label': '最近翻译记录' },
         h('header', { className: 'mt-header' },
           iconHistory(18),
           h('strong', null, '最近翻译记录'),
@@ -1482,14 +1695,16 @@ class ResultValue {
       return h('div', { className: 'mt-stage' },
         dialogHost ? createPortal(historyDialogEl, dialogHost) : historyDialogEl,
         h('div', { className: 'mt-stage-inner' },
-          h('div', { className: 'mt-pagehead' },
-            h('h2', null, '输入翻译'),
+          h('div', { className: 'mt-page-head' },
+            h('h1', null, '文本翻译'),
             h('p', null, '支持自动检测源语言与术语词库，停止输入后自动翻译。')),
-          h('div', { className: 'mt-card' },
-            h('div', { className: 'mt-card-head' },
-              h('div', { className: 'mt-toolbar-group' },
-                h('select', { 'aria-label': '源语言', value: sourceLang, onChange: e => store.changeSourceLang(e.target.value) },
-                  TEXT_SOURCE_LANGS.map(([v, l]) => h('option', { key: v, value: v }, l))),
+          h('div', { className: 'mt-workbench' },
+            h('div', { className: 'mt-workbench-bar' },
+              h('div', { className: 'mt-lang-pair' },
+                h('label', { className: 'mt-inline-field' },
+                  h('span', null, '源语言'),
+                  h('select', { 'aria-label': '源语言', value: sourceLang, onChange: e => store.changeSourceLang(e.target.value) },
+                    TEXT_SOURCE_LANGS.map(([v, l]) => h('option', { key: v, value: v }, l)))),
                 h('button', {
                   type: 'button',
                   className: 'mt-btn mt-quiet mt-swap-btn',
@@ -1498,9 +1713,11 @@ class ResultValue {
                   disabled: sourceLang === 'auto' || busy,
                   onClick: store.swapTextLangs,
                 }, '⇄'),
-                h('select', { 'aria-label': '目标语言', value: targetLang, onChange: e => store.changeTargetLang(e.target.value) },
-                  TEXT_TARGET_LANGS.map(([v, l]) => h('option', { key: v, value: v }, l)))),
-              h('div', { className: 'mt-toolbar-group' },
+                h('label', { className: 'mt-inline-field' },
+                  h('span', null, '目标语言'),
+                  h('select', { 'aria-label': '目标语言', value: targetLang, onChange: e => store.changeTargetLang(e.target.value) },
+                    TEXT_TARGET_LANGS.map(([v, l]) => h('option', { key: v, value: v }, l))))),
+              h('div', { className: 'mt-toolbar-group mt-workbench-actions' },
                 h('select', {
                   className: 'mt-backend-select',
                   'aria-label': '输入翻译接口',
@@ -1524,8 +1741,9 @@ class ResultValue {
                 (sourceText || translatedText || error || busy) && h('button', { type: 'button', className: 'mt-btn mt-quiet', onClick: store.clearTextAll }, iconTrash(14), '清空'),
                 h('button', { type: 'button', className: 'mt-btn mt-primary', disabled: busy || !sourceText.trim(), onClick: () => void store.runTextTranslate() }, busy ? '翻译中…' : '翻译'))),
             backendNotice && h('p', { className: 'mt-backend-note', role: 'status' }, backendNotice),
-            h('div', { className: 'mt-text-split' },
-              h('div', { className: 'mt-text-pane' },
+            h('div', { className: 'mt-composer-grid' },
+              h('div', { className: 'mt-source-well' },
+                h('div', { className: 'mt-pane-label' }, '原文'),
                 h('textarea', {
                   className: 'mt-text-area',
                   'aria-label': '输入要翻译的文本',
@@ -1544,7 +1762,8 @@ class ResultValue {
                 h('div', { className: 'mt-text-pane-foot' },
                   h('span', null, `${sourceText.length} 字`),
                   h('span', null, 'Ctrl + Enter'))),
-              h('div', { className: 'mt-text-pane mt-text-pane-out' },
+              h('div', { className: 'mt-answer-well' },
+                h('div', { className: 'mt-pane-label' }, '译文'),
                 h('div', { className: `mt-text-output${!translatedText && !error ? ' mt-text-placeholder' : ''}`, 'aria-live': 'polite' },
                   error
                     ? h('div', { className: 'mt-text-error', role: 'alert' },
@@ -1565,52 +1784,36 @@ class ResultValue {
       const modeTabsId = React.useId();
       const modeTabIds = ['text', 'meeting'];
       const openSettings = useCallback((tab) => { openSettingsRef.current?.(tab); }, []);
-      const streamUnavailable = (stream.mode !== 'output' && !stream.mic) || (stream.mode !== 'mic' && !stream.output);
-      const pillInfo = (() => {
-        if (stream.phase === 'recording') return { tone: stream.previewing ? ' mt-pill-ready' : ' mt-pill-live', text: stream.notice || (stream.previewing ? '试听电平中' : '模型已加载 · 识别中') };
-        if (stream.phase === 'starting') return { tone: ' mt-pill-starting', text: stream.notice || (stream.engine === 'youdao' ? '正在连接有道识别…' : '正在加载本地模型…') };
-        if (stream.phase === 'stopping') return { tone: ' mt-pill-starting', text: '正在定稿并释放模型…' };
-        if (!stream.devicesLoaded && !stream.notice) return { tone: ' mt-pill-starting', text: '正在检查设备…' };
-        if (stream.notice && !['已停止 · 模型已释放', '已停止 · 有道连接已断开', '已取消 · 模型未加载', '已取消'].includes(stream.notice)) return { tone: ' mt-pill-live', text: stream.notice };
-        if (streamUnavailable) return { tone: ' mt-pill-live', text: '未检测到可用设备' };
-        return { tone: '', text: stream.notice || '未启动 · 模型未加载' };
-      })();
-
       return h('section', { className: 'mt-panel' }, h('style', null, CSS),
         h('header', { className: 'mt-topbar' },
-          h('div', { className: 'mt-here' },
-            iconLanguages(18),
-            h('h1', { className: 'mt-page-title' }, '翻译'),
-            h('span', { className: 'mt-slash', 'aria-hidden': true }, '/'),
-            h('div', { className: 'mt-mode-tabs', role: 'tablist', 'aria-label': '翻译功能' },
-              [['text', '输入翻译'], ['meeting', '会议翻译']].map(([id, label]) => h('button', {
-                key: id,
-                id: `${modeTabsId}-${id}`,
-                type: 'button',
-                role: 'tab',
-                'aria-controls': `${modeTabsId}-${id}-panel`,
-                'aria-selected': activeTab === id,
-                tabIndex: activeTab === id ? 0 : -1,
-                onClick: () => store.setActiveTab(id),
-                onKeyDown: e => {
-                  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-                  e.preventDefault();
-                  const idx = modeTabIds.indexOf(id);
-                  const next = e.key === 'Home' ? modeTabIds[0] : e.key === 'End' ? modeTabIds[modeTabIds.length - 1] : modeTabIds[(idx + (e.key === 'ArrowRight' ? 1 : modeTabIds.length - 1)) % modeTabIds.length];
-                  store.setActiveTab(next);
-                  e.currentTarget.ownerDocument.getElementById(`${modeTabsId}-${next}`)?.focus();
-                },
-              }, label)))),
+          h('div', { className: 'mt-mode-tabs', role: 'tablist', 'aria-label': '翻译功能' },
+            [['text', '输入翻译'], ['meeting', '会议翻译']].map(([id, label]) => h('button', {
+              key: id,
+              id: `${modeTabsId}-${id}`,
+              type: 'button',
+              role: 'tab',
+              'aria-controls': `${modeTabsId}-${id}-panel`,
+              'aria-selected': activeTab === id,
+              tabIndex: activeTab === id ? 0 : -1,
+              onClick: () => store.setActiveTab(id),
+              onKeyDown: e => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+                e.preventDefault();
+                const idx = modeTabIds.indexOf(id);
+                const next = e.key === 'Home' ? modeTabIds[0] : e.key === 'End' ? modeTabIds[modeTabIds.length - 1] : modeTabIds[(idx + (e.key === 'ArrowRight' ? 1 : modeTabIds.length - 1)) % modeTabIds.length];
+                store.setActiveTab(next);
+                e.currentTarget.ownerDocument.getElementById(`${modeTabsId}-${next}`)?.focus();
+              },
+            }, label))),
           h('div', { className: 'mt-topbar-actions' },
-            (activeTab === 'meeting' || stream.phase !== 'idle') && h('span', { className: `mt-pill${pillInfo.tone}` },
-              h('span', { className: `mt-dot${stream.phase === 'recording' ? '' : ' mt-idle'}` }),
-              h('span', { role: 'status' }, pillInfo.text)),
             h('button', {
               type: 'button',
               className: 'mt-topbar-btn',
+              title: '翻译设置',
+              'aria-label': '翻译设置',
               'aria-haspopup': 'dialog',
               onClick: () => openSettings(activeTab === 'text' ? 'api' : 'audio'),
-            }, iconSettings(14), '设置'))),
+            }, iconSettings(15), h('span', { className: 'mt-topbar-btn-label' }, '设置')))),
         h('div', {
           role: 'tabpanel',
           id: `${modeTabsId}-text-panel`,

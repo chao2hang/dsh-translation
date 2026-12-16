@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {existsSync} from 'node:fs';
+import {existsSync,readdirSync} from 'node:fs';
 import {YoudaoRealtime, realtimeLanguage} from './youdao.mjs';
 import {promisify} from 'node:util';
 const root=join(homedir(),'.dsh','translator');
@@ -15,11 +15,68 @@ const root=join(homedir(),'.dsh','translator');
 const sensevoiceFiles=[['sensevoice','models','sensevoice-onnx','model.int8.onnx'],
   ['sensevoice','models','sensevoice-onnx','tokens.txt'],['sensevoice','models','silero','silero_vad.onnx']];
 const sensevoiceReady=()=>sensevoiceFiles.every(parts=>existsSync(join(root,...parts)));
+const bilingualReady=()=>existsSync(join(root,'stream-model-98590b7ed6443e77b714204da2757d75e1a642f4','READY'));
+const englishReady=()=>existsSync(join(root,'eval-models','whisper','model.bin'))&&existsSync(join(root,'eval-models','vosk-model-small-en-us-0.15','am','final.mdl'));
 // setup-stream.ps1 and setup-english.ps1 create eval-venv. stream-venv is the legacy
 // location from older setup-stream.ps1 releases and is still accepted, so upgrading the
 // plugin never strands a working installation.
 const venvs=[join(root,'eval-venv','Scripts','python.exe'),join(root,'stream-venv','Scripts','python.exe')];
 const script=fileURLToPath(new URL('./stream_worker.py',import.meta.url));
+const setupScripts={
+  stream:fileURLToPath(new URL('./setup-stream.ps1',import.meta.url)),
+  english:fileURLToPath(new URL('./setup-english.ps1',import.meta.url)),
+  sensevoice:fileURLToPath(new URL('./setup-sensevoice.ps1',import.meta.url)),
+};
+/** Candidate Python 3.11 interpreters, including installs that do not register with py.exe. */
+function pythonExeCandidates(){
+  const list=venvs.slice();
+  const uvRoot=join(process.env.APPDATA||join(homedir(),'AppData','Roaming'),'uv','python');
+  try{for(const name of readdirSync(uvRoot))if(/^cpython-3\.11(\.|-)/.test(name))list.push(join(uvRoot,name,'python.exe'));}catch{}
+  const local=process.env.LOCALAPPDATA||join(homedir(),'AppData','Local');
+  list.push(join(local,'Programs','Python','Python311','python.exe'));
+  if(process.env.ProgramFiles)list.push(join(process.env.ProgramFiles,'Python311','python.exe'));
+  return list;
+}
+async function detectPython311(){
+  for(const exe of pythonExeCandidates()){
+    if(!existsSync(exe))continue;
+    try{
+      const {stdout}=await promisify(execFile)(exe,['--version'],{windowsHide:true,timeout:10000});
+      if(/Python 3\.11\./.test(stdout))return;
+    }catch{}
+  }
+  try{
+    const {stdout}=await promisify(execFile)('python',['--version'],{windowsHide:true,timeout:10000});
+    if(/Python 3\.11\./.test(stdout))return;
+  }catch{}
+  await promisify(execFile)('py',['-3.11','--version'],{windowsHide:true,timeout:10000});
+}
+/** Filesystem state the panel uses to explain why capture is not ready yet. */
+export function runtimeInfo(){
+  return {
+    python:venvs.some(path=>existsSync(path)),
+    bilingual:bilingualReady(),
+    sensevoice:sensevoiceReady(),
+    english:englishReady(),
+  };
+}
+/**
+ * Pick the one setup script needed for a requested capture. Preview never loads a model;
+ * Youdao only needs capture dependencies. A missing venv is always handled by the chosen
+ * script because every setup script creates it when absent.
+ */
+export function setupPlan({engines=['local'],language='en',model='auto',preview=false}={},runtime=runtimeInfo()){
+  const list=Array.isArray(engines)?engines:['local'];
+  const local=!preview&&list.includes('local');
+  if(!local){
+    return runtime.python?null:{kind:'stream',args:['-CaptureOnly'],label:'音频采集环境'};
+  }
+  const english=model==='english'||(model==='auto'&&language==='en');
+  if(english)return runtime.python&&runtime.english?null:{kind:'english',args:[],label:'英文识别环境'};
+  if(model==='sensevoice')return runtime.python&&runtime.sensevoice?null:{kind:'sensevoice',args:[],label:'粤语/多语种识别环境'};
+  if(model==='auto'&&language==='auto'&&runtime.sensevoice)return runtime.python?null:{kind:'sensevoice',args:[],label:'粤语/多语种识别环境'};
+  return runtime.python&&runtime.bilingual?null:{kind:'stream',args:[],label:'中英双语识别环境'};
+}
 // A cancelled session must never keep the microphone: give a normal stop this long to
 // flush final text, then kill the worker. Session-abandoning stops kill immediately.
 const STOP_GRACE_MS=10000;
@@ -31,12 +88,18 @@ const PREBUFFER=96000;
 export function venvPython(){
   const found=venvs.find(path=>existsSync(path));
   if(found)return found;
-  throw Error(`本机语音识别运行环境不完整：未找到 ${venvs[0]}。请在仓库根目录运行 .\\setup-stream.ps1 安装双语识别环境（英文模型请运行 .\\setup-english.ps1），完成后重试。`);
+  throw Error('本机语音识别运行环境尚未准备：请点击「准备运行环境」，首次开始识别时也会自动准备。');
 }
 export class StreamingHost {
-  constructor({openYoudao=YoudaoRealtime.open,spawnWorker=null}={}){
+  constructor({openYoudao=YoudaoRealtime.open,spawnWorker=null,checkPython=null,spawnSetup=null,readRuntime=null}={}){
     this.openYoudao=openYoudao;
     this.spawnWorker=spawnWorker;
+    this.readRuntime=readRuntime||runtimeInfo;
+    this.checkPython=checkPython||detectPython311;
+    this.spawnSetup=spawnSetup||((file,args)=>spawn('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',file,...args],{windowsHide:true,stdio:['ignore','pipe','pipe']}));
+    this.setupChild=null;
+    this.setupId=0;
+    this.setup={id:0,status:'idle',kind:'',label:'',detail:'',error:'',startedAt:0,finishedAt:0};
     // One live session per engine, so the local model and the Youdao socket can transcribe the
     // same meeting side by side. Each key keeps at most one session; `retired` holds the finished
     // one until its client has polled the final `ended` marker.
@@ -46,6 +109,84 @@ export class StreamingHost {
   async devices(){
     const python=this.spawnWorker?'python':venvPython();
     const {stdout}=await promisify(execFile)(python,[script,'devices'],{windowsHide:true,timeout:10000}); return JSON.parse(stdout);
+  }
+  runtimeState(){ return {...this.readRuntime(),setup:{...this.setup}}; }
+  setupStatus(){ return {...this.setup}; }
+  /**
+   * Start the one setup script the current capture needs. The panel polls runtimeState()
+   * for progress; finishing successfully means the same start call can continue without
+   * the user opening a terminal.
+   */
+  async prepareRuntime(request={}){
+    const plan=setupPlan(request,this.readRuntime());
+    if(!plan)return {needed:false,setup:{...this.setup}};
+    if(this.setup.status==='running')return {needed:true,setup:this.setupStatus()};
+    this.setup={id:++this.setupId,status:'running',kind:plan.kind,label:plan.label,detail:'正在检查 Python 3.11…',error:'',startedAt:Date.now(),finishedAt:0};
+    const setupId=this.setup.id;
+    let pythonOk=true;
+    try{await this.checkPython();}catch{pythonOk=false;}
+    if(this.setup.id!==setupId||this.setup.status!=='running')return {needed:true,setup:this.setupStatus()};
+    if(!pythonOk){
+      const now=Date.now();
+      this.setup={...this.setup,status:'error',detail:'未检测到 Python 3.11',error:'未检测到 Python 3.11 x64。请先安装 Python 3.11 并勾选“Add python.exe to PATH”，然后点击「重试」；运行环境本身会自动准备，无需手动执行脚本。',finishedAt:now};
+      return {needed:true,setup:this.setupStatus()};
+    }
+    let child;
+    try{
+      child=this.spawnSetup(setupScripts[plan.kind],plan.args);
+    }catch(error){
+      const now=Date.now();
+      this.setup={...this.setup,status:'error',detail:'无法启动安装脚本',error:error?.message||'无法启动安装脚本',finishedAt:now};
+      return {needed:true,setup:this.setupStatus()};
+    }
+    this.setupChild=child;
+    this.setup={...this.setup,status:'running',detail:'正在启动安装脚本…',error:'',finishedAt:0};
+    let raw='';
+    const onData=chunk=>{
+      if(this.setupChild!==child)return;
+      for(const line of String(chunk).split(/\r?\n/)){
+        const text=line.replace(/\x1b\[[0-9;]*m/g,'').trim();
+        if(!text)continue;
+        const marker=text.match(/^\[translator\]\s*(.+)$/);
+        if(marker)this.setup.detail=marker[1].slice(0,180);
+        else raw=text;
+      }
+    };
+    child.stdout?.on?.('data',onData);
+    child.stderr?.on?.('data',onData);
+    const finish=code=>{
+      if(this.setupChild!==child)return;
+      this.setupChild=null;
+      if(this.setup.status!=='running')return;
+      if(code===0){
+        this.setup={...this.setup,status:'done',detail:'运行环境已准备完成',finishedAt:Date.now()};
+      }else{
+        const reason=raw?raw.slice(0,240):Number.isInteger(code)?`安装脚本退出码 ${code}`:'安装脚本未完成';
+        this.setup={...this.setup,status:'error',error:`运行环境准备失败：${reason}`,finishedAt:Date.now()};
+      }
+    };
+    child.on?.('error',error=>{
+      if(this.setupChild!==child)return;
+      this.setupChild=null;
+      this.setup={...this.setup,status:'error',detail:'无法启动安装脚本',error:error?.message||'无法启动安装脚本',finishedAt:Date.now()};
+    });
+    child.on?.('close',finish);
+    return {needed:true,setup:this.setupStatus()};
+  }
+  cancelSetup(){
+    const child=this.setupChild;
+    if(!child){
+      if(this.setup.status==='running')this.setup={...this.setup,status:'idle',detail:'已取消运行环境准备',finishedAt:Date.now()};
+      return;
+    }
+    this.setupChild=null;
+    this.setup={...this.setup,status:'idle',detail:'已取消运行环境准备',finishedAt:Date.now()};
+    try{
+      if(process.platform==='win32'&&child.pid){
+        const killer=spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});
+        killer.unref?.();
+      }else child.kill?.();
+    }catch{}
   }
   start({mic,output,preview=false,terms=[],language='en',model='auto',engine='local',from,to}){
     const slot=engine==='youdao'?'youdao':'local';
@@ -64,10 +205,10 @@ export class StreamingHost {
     if(!preview&&!live&&!this.spawnWorker){
       const english=md==='english'||(md==='auto'&&lang==='en');
       const sense=md==='sensevoice'||(md==='auto'&&lang==='auto');
-      if(english&&(!existsSync(join(root,'eval-models','whisper','model.bin'))||!existsSync(join(root,'eval-models','vosk-model-small-en-us-0.15','am','final.mdl')))) throw Error('本机英文识别模型不完整，请运行 setup-english.ps1');
-      if(md==='sensevoice'&&!sensevoiceReady()) throw Error('粤语/多语种模型未安装，请运行 setup-sensevoice.ps1');
+      if(english&&(!existsSync(join(root,'eval-models','whisper','model.bin'))||!existsSync(join(root,'eval-models','vosk-model-small-en-us-0.15','am','final.mdl')))) throw Error('本机英文识别模型不完整，请点击「准备运行环境」重试');
+      if(md==='sensevoice'&&!sensevoiceReady()) throw Error('粤语/多语种模型未安装，请点击「准备运行环境」重试');
       // `auto` matches SenseVoice first, so it only needs the bilingual model once that is missing.
-      if(!english&&!(sense&&sensevoiceReady())&&!existsSync(join(root,'stream-model-98590b7ed6443e77b714204da2757d75e1a642f4','READY'))) throw Error('本机识别模型未就绪：请运行 setup-stream.ps1（中英双语），粤语会议请运行 setup-sensevoice.ps1');
+      if(!english&&!(sense&&sensevoiceReady())&&!bilingualReady()) throw Error('本机识别模型未就绪，请点击「准备运行环境」重试');
     }
     const devices=Object.fromEntries(Object.entries({mic,output}).filter(([,id])=>id));
     if(!Object.keys(devices).length||Object.values(devices).some(id=>!/^[a-f0-9]{64}$/.test(id))) throw Error('请选择有效的音频设备');
@@ -358,6 +499,7 @@ export class StreamingHost {
     return true;
   }
   dispose(reason='host-dispose'){
+    this.cancelSetup();
     const live=Object.values(this.slots).filter(Boolean);
     this.retired={local:null,youdao:null};
     if(!live.length)return;
