@@ -27,17 +27,18 @@ $base = if ($env:SENSEVOICE_BASE) { $env:SENSEVOICE_BASE } else {
 }
 $model = "$root/sensevoice/models"; New-Item -ItemType Directory -Force "$model/sensevoice-onnx" | Out-Null
 Write-Host '[translator] 正在下载粤语/多语种识别模型…'
-$hashes = @{
- 'sensevoice-onnx/model.int8.onnx'='c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51'
- 'sensevoice-onnx/tokens.txt'='f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc'
+$sources = @{
+ 'sensevoice-onnx/model.int8.onnx'=@{ remote='model.int8.onnx'; hash='c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51' }
+ 'sensevoice-onnx/tokens.txt'=@{ remote='tokens.txt'; hash='f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc' }
 }
-foreach ($name in $hashes.Keys) {
+foreach ($name in $sources.Keys) {
+  $source = $sources[$name]
   $dest = "$model/$name"
-  if ((Test-Path $dest) -and (Get-FileHash $dest).Hash -eq $hashes[$name]) { continue }
-  Write-Host "[translator] 正在下载模型文件：$name"
+  if ((Test-Path $dest) -and (Get-FileHash $dest).Hash -eq $source.hash) { continue }
+  Write-Host "[translator] 正在下载模型文件：$($source.remote)"
   # 240 MB is slow on a home connection but a partially written file would only fail later.
-  curl.exe --fail --location --retry 2 --max-time 3600 "$base/$name" -o "$dest.part"
-  if ($LASTEXITCODE -or (Get-FileHash "$dest.part").Hash -ne $hashes[$name]) { throw "Invalid download: $name" }
+  curl.exe --fail --location --retry 2 --max-time 3600 "$base/$($source.remote)" -o "$dest.part"
+  if ($LASTEXITCODE -or (Get-FileHash "$dest.part").Hash -ne $source.hash) { throw "Invalid download: $($source.remote)" }
   Move-Item -Force "$dest.part" $dest
 }
 
