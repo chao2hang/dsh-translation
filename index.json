@@ -27,6 +27,15 @@
       },
       "versions": [
         {
+          "version": "1.1.7",
+          "publishTimestamp": 1797405380,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/chao2hang/dsh-translation",
+            "commit": "8070682ddc1265ccc6333a369d229c8e1b8d2f1c"
+          }
+        },
+        {
           "version": "1.1.6",
           "publishTimestamp": 1797404746,
           "source": {
