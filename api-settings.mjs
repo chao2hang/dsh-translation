@@ -2,12 +2,11 @@ import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { isProtectedSecret, protectSecret, unprotectSecret } from './secret-store.mjs';
 
 /**
- * Translation endpoint settings. The API key is encrypted with Windows DPAPI
- * (current-user scope) before it reaches disk; base/model/backend remain plain
- * JSON. Legacy plaintext files are migrated on the first read.
+ * Translation endpoint settings. The API key is stored as plain JSON at this
+ * path (see docs/API-KEY-STORAGE.md); file permissions are advisory on Windows
+ * and any process running as the user can read the key.
  */
 export const settingsFile = join(homedir(), '.dsh', 'translator', 'translation-api.json');
 
@@ -47,19 +46,11 @@ export async function readApi(defaults, file = settingsFile) {
     // Syntactically valid but not a settings object (e.g. `null` or `{}`): same recovery.
     throw new Error(`翻译接口配置缺少 base/model 字段：${file}。请先备份该文件（例如改名为 ${file}.bak），再删除或重置它后重新保存配置。`);
   }
-  let key = typeof parsed.key === 'string' ? parsed.key : '';
-  if (isProtectedSecret(key)) {
-    try { key = await unprotectSecret(key); }
-    catch (error) {
-      throw new Error(`无法解密翻译接口密钥：${file}（${error?.message || error}）。请确认当前 Windows 用户与保存密钥时一致，或备份并重置该配置后重新保存。`);
-    }
-  } else if (key) {
-    // Upgrade old plaintext settings in place. If the migration cannot be written, keep the
-    // readable legacy key rather than breaking translation: the next successful save protects it.
-    try {
-      await writeSettingsFile(file, { ...parsed, key: await protectSecret(key) });
-    } catch {}
-  }
+  const rawKey = typeof parsed.key === 'string' ? parsed.key : '';
+  // 1.1.6 briefly wrote DPAPI blobs here. 1.1.7 deliberately does not decrypt
+  // them (that path used PowerShell DPAPI, which triggered EDR alerts), so a
+  // legacy blob is treated as "no key configured" until the user re-enters it.
+  const key = rawKey.startsWith('dpapi:v1:') ? '' : rawKey;
   return { base: parsed.base, model: parsed.model, key, backend: backendOf(parsed.backend, backend) };
 }
 
@@ -101,7 +92,7 @@ export async function saveApi(current, draft, file = settingsFile) {
     model = modelInput;
     key = draft.clear ? '' : keyInput || (same ? current.key : '');
   }
-  const next = { base, model, key: key ? await protectSecret(key) : '', backend };
+  const next = { base, model, key, backend };
   // Refuse to clobber a file that exists but cannot be parsed: the caller reached
   // this point without readApi(), and overwriting would destroy the user's only copy.
   let existing;
@@ -112,7 +103,5 @@ export async function saveApi(current, draft, file = settingsFile) {
     catch { throw new Error(`翻译接口配置已损坏，未覆盖：${file}。请先备份该文件（例如改名为 ${file}.bak），再删除或重置它后重新保存配置。`); }
   }
   await writeSettingsFile(file, next);
-  // Callers and the settings UI still need the in-memory plaintext to compare/change it;
-  // only the persisted copy is encrypted.
   return { base, model, key, backend };
 }

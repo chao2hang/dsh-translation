@@ -50,7 +50,7 @@
 | `sensevoice/models/silero/silero_vad.onnx` | 断句模型（`a35ebf52…`），0.8s 静音算一句 |
 | `eval-models/vosk-model-small-en-us-0.15/` | 英文草稿模型（`am/final.mdl` 必须存在） |
 | `eval-models/whisper/model.bin` | 英文校正模型（Systran/faster-whisper-small） |
-| `translation-api.json` | 翻译接口地址、模型 ID 与 DPAPI 加密的 API Key（见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)） |
+| `translation-api.json` | 翻译接口地址、模型 ID 与明文 API Key（见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)） |
 | `logs/diagnostic.jsonl` | 诊断日志，超过 512 KiB 滚动为 `diagnostic.jsonl.1`；只记生命周期字段、状态码和响应字符数，不记音频、正文或凭据 |
 
 开始识别时缺少 venv 或所需模型，插件会自动运行对应脚本，完成后继续启动识别。粤语模型是可选的：缺 `sensevoice/models/sensevoice-onnx/model.int8.onnx` 时不报错，`auto:zh-CN` 静默回退到双语模型。

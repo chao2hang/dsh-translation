@@ -25,8 +25,7 @@ test('backend selection persists and only skips custom endpoint validation for y
       {base: 'https://api.example.com/v1', model: 'm1', key: 'sk-test', backend: 'custom'},
     );
     const stored = JSON.parse(await readFile(file, 'utf8'));
-    assert.match(stored.key, /^dpapi:v1:/);
-    assert.equal(stored.key.includes('sk-test'), false);
+    assert.equal(stored.key, 'sk-test');
 
     const switched = await saveApi(await readApi(defaults, file), {backend: 'youdao', base: 'not a url', model: '', key: ''}, file);
     assert.equal(switched.backend, 'youdao');
@@ -48,7 +47,7 @@ test('backend selection persists and only skips custom endpoint validation for y
   }
 });
 
-test('a legacy plaintext key is migrated to DPAPI on read', async () => {
+test('a plaintext key is read back unchanged', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mt-api-migrate-'));
   const file = join(dir, 'translation-api.json');
   try {
@@ -56,9 +55,21 @@ test('a legacy plaintext key is migrated to DPAPI on read', async () => {
     const loaded = await readApi(defaults, file);
     assert.equal(loaded.key, 'sk-legacy');
     const stored = JSON.parse(await readFile(file, 'utf8'));
-    assert.match(stored.key, /^dpapi:v1:/);
-    assert.equal(stored.key.includes('sk-legacy'), false);
+    assert.equal(stored.key, 'sk-legacy');
     assert.equal((await readApi(defaults, file)).key, 'sk-legacy');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('a legacy DPAPI-encrypted key is ignored instead of being sent as an API key', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mt-api-legacy-'));
+  const file = join(dir, 'translation-api.json');
+  try {
+    await writeFile(file, JSON.stringify({base: 'https://api.example.com/v1', model: 'm1', key: 'dpapi:v1:c2VjcmV0', backend: 'custom'}), 'utf8');
+    const loaded = await readApi(defaults, file);
+    assert.equal(loaded.key, '');
+    assert.equal(loaded.base, 'https://api.example.com/v1');
   } finally {
     await rm(dir, {recursive: true, force: true});
   }

@@ -175,23 +175,19 @@ test('classic responses decrypt with md5-derived AES material and flatten to one
   assert.equal(parseClassicTranslation(JSON.stringify({code: 0, translateResult: [[{tgt: '第一段'}], [{tgt: '第二段'}]]})), '第一段\n第二段');
 });
 
-test('the Youdao session is encrypted at rest and old plaintext sessions migrate', async () => {
+test('the Youdao session is stored as JSON and malformed content is ignored', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mt-youdao-session-'));
   const file = join(dir, 'youdao-session.json');
   const session = {cookie: 'DICT_SESS=secret-cookie', token: 'secret-token', phone: '13800000000', vip: 'VIP', source: 'client', savedAt: 1};
   try {
     await writeSession(session, file);
-    const protectedRaw = await readFile(file, 'utf8');
-    assert.match(protectedRaw, /^dpapi:v1:/);
-    assert.equal(protectedRaw.includes('secret-cookie'), false);
-    assert.equal(protectedRaw.includes('secret-token'), false);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), session);
     assert.deepEqual(await readSession(file), session);
 
     await writeFile(file, JSON.stringify(session), 'utf8');
     assert.deepEqual(await readSession(file), session);
-    assert.match(await readFile(file, 'utf8'), /^dpapi:v1:/);
 
-    await writeFile(file, 'dpapi:v1:not-valid-base64%%%', 'utf8');
+    await writeFile(file, '{broken', 'utf8');
     assert.equal(await readSession(file), null);
   } finally {
     await rm(dir, {recursive: true, force: true});

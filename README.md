@@ -94,9 +94,9 @@ github:chao2hang/dsh-translation
 
 面板“翻译接口”标签页里配置的值保存在：
 
-- `~/.dsh/translator/translation-api.json`：接口地址、模型、后端和 **DPAPI 加密的 API Key**（当前 Windows 用户可解密，其他用户/机器不可读）
+- `~/.dsh/translator/translation-api.json`：接口地址、模型、后端和 **明文 API Key**（当前仅依赖用户目录权限保护）
 - `~/.dsh/translator/glossary.json`：术语表
-- `~/.dsh/translator/youdao-session.json`：有道客户端凭据缓存（DPAPI 加密）
+- `~/.dsh/translator/youdao-session.json`：有道客户端凭据缓存（明文 JSON）
 - `~/.dsh/translator/logs/diagnostic.jsonl`：诊断日志（不含文本、音频、密钥或登录凭据）
 
 自定义后端会把待翻译文本发送到配置的接口；使用有道后端时，请求由有道词典客户端链路处理。插件不会在仓库或配置文件中保存真实 API Key，公开仓库里的 `xxxxx` 只是占位符。

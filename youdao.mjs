@@ -7,9 +7,9 @@
  * credentials are then replayed against the same AI translation endpoints the client
  * calls (`luna-ai.youdao.com/translate_llm/*`).
  *
- * The credential file is encrypted with Windows DPAPI (current-user scope) under
- * ~/.dsh/translator (same storage policy as the custom endpoint key, see
- * docs/API-KEY-STORAGE.md); it never leaves this machine in plaintext.
+ * The credential file is plain JSON under ~/.dsh/translator (same storage policy
+ * as the custom endpoint key, see docs/API-KEY-STORAGE.md); it never leaves
+ * this machine.
  *
  * Since 11.3.30 the client only opens its CEF debug port for accounts on Youdao's own
  * server-side whitelist, so for most installs DevToolsActivePort never appears. The same
@@ -26,7 +26,6 @@ import { request as httpsRequest } from 'node:https';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { isProtectedSecret, protectSecret, unprotectSecret } from './secret-store.mjs';
 
 export class YoudaoError extends Error {
   constructor(code, message) {
@@ -803,11 +802,6 @@ export async function readSession(file = sessionFile) {
   let raw;
   try { raw = await readFile(file, 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
-  const protectedSession = isProtectedSecret(raw.trim());
-  if (protectedSession) {
-    try { raw = await unprotectSecret(raw.trim()); }
-    catch { return null; }
-  }
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed.cookie !== 'string' || !parsed.cookie) return null;
@@ -819,10 +813,6 @@ export async function readSession(file = sessionFile) {
       source: parsed.source === 'manual' ? 'manual' : 'client',
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
     };
-    if (!protectedSession) {
-      // Upgrade legacy plaintext sessions without making a failed migration log the user out.
-      try { await writeSession(session, file); } catch {}
-    }
     return session;
   } catch { return null; }
 }
@@ -848,8 +838,7 @@ export async function writeSession(session, file = sessionFile) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    const protectedValue = await protectSecret(JSON.stringify(session));
-    await writeFile(temp, protectedValue, { mode: 0o600, flag: 'wx' });
+    await writeFile(temp, JSON.stringify(session), { mode: 0o600, flag: 'wx' });
     await rename(temp, file);
   } finally { await rm(temp, { force: true }); }
   await restrictToCurrentUser(file);

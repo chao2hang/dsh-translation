@@ -68,14 +68,14 @@
 
 1. 点「读取有道登录状态」时，Host 先通过有道词典客户端的 CEF 调试端口（`%LOCALAPPDATA%\Yodao\DeskDict\dict.cache\DevToolsActivePort`）读取 `.youdao.com` 的 Cookie 与 `localStorage.ydtoken`，再用 `accountinfo` 接口确认账号。
 2. 从客户端 11.3.30 起，有道只对自家服务端白名单里的账号开放调试端口，普通安装永远不会生成 `DevToolsActivePort`。调试端口读不到时，Host 会退回读取客户端 CEF 配置目录里的同一份凭据：DPAPI 解开 `Local State` 里的主密钥，AES-GCM 解密 Cookie 数据库，再从 localStorage 的 leveldb 中扫出 `ydtoken`，全程只在本地进行。客户端运行时会独占锁定 Cookie 数据库，因此点「读取有道登录状态」按钮会自动把有道词典退出几秒、读完凭据后立即重启；翻译等自动路径不会重启客户端，只提示到设置面板点一次按钮。
-3. 凭据以 Windows DPAPI（当前用户）加密后缓存到 `~/.dsh/translator/youdao-session.json`，翻译时向 `luna-ai.youdao.com` 的 `translate_llm` 接口换取短期密钥并签名调用；签名失败或凭据过期会用客户端里的最新凭据重试一次。
+3. 凭据以明文 JSON 缓存到 `~/.dsh/translator/youdao-session.json`，翻译时向 `luna-ai.youdao.com` 的 `translate_llm` 接口换取短期密钥并签名调用；签名失败或凭据过期会用客户端里的最新凭据重试一次。
 4. 客户端没运行或没登录时，面板会显示原因；「打开有道词典」启动客户端，登录后回来再点「读取有道登录状态」。两条读取路径都失败时，还可以手动粘贴 Cookie 与 `ydtoken`。
 5. 有道后端只翻译定稿文本，不注入术语词库和上下文提示（接口没有对应参数），术语设置只对自建接口生效。
 6. 读取客户端登录状态是有上限的：有道的多个窗口会并发探测，整次读取最多 8 秒；握手卡住的窗口会被重置，不会留下半开连接。会议工具栏在有道识别剩余时长不足 1 小时时会显示「有道可用 X 分钟」。
 4. 有道后端优先走 LLM 引擎（AI 翻译），但免费账号的 LLM 每天只有少量次数；配额用尽（601 无可用次数）时自动切换到有道网页版同款经典 YNMT 引擎（无次数限制），30 分钟内不再探测 LLM 配额。两条链路都只翻译定稿文本，不注入术语词库和上下文提示（接口没有对应参数），术语设置只对自建接口生效。
 5. 读取客户端登录状态是有上限的：有道的多个窗口会并发探测，整次读取最多 8 秒；握手卡住的窗口会被重置，不会留下半开连接。会议工具栏在有道识别剩余时长不足 1 小时时会显示「有道可用 X 分钟」。
 
-面板里读写的是生效值，保存在 `~/.dsh/translator/translation-api.json`：接口地址、模型和后端是明文 JSON，API Key 是 Windows DPAPI（当前用户）加密的 blob。迁移、存储位置和失败处理见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)。
+面板里读写的是生效值，保存在 `~/.dsh/translator/translation-api.json`，是包含密钥的明文 JSON。存储位置、Windows 上的权限限制和明确使用明文存储的原因见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)。
 
 配置文件损坏时不会被静默覆盖：读取会报出文件路径并提示先备份/重置，保存在文件仍损坏时拒绝覆盖；「重置为默认配置」会把坏文件改名成 `translation-api.json.<时间戳>.bak`（里面的密钥不会丢），然后恢复插件默认值，面板立刻可以继续保存。
 
@@ -105,8 +105,8 @@ Python 是会议实时识别的必需依赖：即使选“有道识别”，音�
 | `sensevoice/models/silero/silero_vad.onnx` | 断句模型（a35ebf52…），决定「停顿 0.55s 算一句」 |
 | `eval-models/vosk-model-small-en-us-0.15/` | 英文草稿模型（必须有 `am/final.mdl`） |
 | `eval-models/whisper/model.bin` | 英文校正模型（Systran/faster-whisper-small） |
-| `translation-api.json` | 翻译接口配置与后端选择，API Key 使用 DPAPI 加密 |
-| `youdao-session.json` | 有道凭据缓存，整体使用 DPAPI 加密 |
+| `translation-api.json` | 翻译接口配置，含明文 API Key 与后端选择 |
+| `youdao-session.json` | 有道凭据缓存（明文 JSON） |
 | `logs/diagnostic.jsonl` | 滚动诊断日志（512 KiB 后转 `.1`），只记生命周期字段、状态码和响应字符数，不含音频、文本或凭据 |
 
 开始识别时如果缺少 venv 或所需模型，插件会自动选择对应脚本完成准备后继续。粤语模型是可选的：缺 `sensevoice/models/sensevoice-onnx/model.int8.onnx` 时 `auto:zh-CN` 自动回退双语流式模型，不会报错，只是粤语识别质量回到旧版。
