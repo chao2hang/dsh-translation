@@ -20,13 +20,6 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 const run = promisify(execFile)
 
-/** Bounded single-line excerpt for the diagnostic log; never returned to the UI. */
-function excerpt(value, limit = 500) {
-  const oneLine = String(value ?? '').replace(/\s+/g, ' ').trim()
-  return oneLine.length > limit ? `${oneLine.slice(0, limit)}…(${oneLine.length} chars)` : oneLine
-}
-
-
 /** One chat-completions call, with the upstream failures mapped to the panel's stable codes. */
 async function requestTranslation(api, base, messages, signal) {
   let response
@@ -54,19 +47,19 @@ async function requestTranslation(api, base, messages, signal) {
     throw new RemoteError('upstream-body', '读取翻译接口响应失败', { reason: 'read-failed' })
   }
   if (!response.ok) {
-    // The body is diagnostic material only; it must never reach the panel.
-    diagnostic('translate.upstream-status', { status: response.status, body: excerpt(body) })
+    // Never log upstream content: translation responses can contain the user's text.
+    diagnostic('translate.upstream-status', { status: response.status, bodyChars: body.length })
     throw new RemoteError('upstream-status', `翻译接口返回 HTTP ${response.status}`, { status: response.status })
   }
   let data
   try { data = JSON.parse(body) }
   catch {
-    diagnostic('translate.upstream-body', { status: response.status, reason: 'invalid-json', body: excerpt(body) })
+    diagnostic('translate.upstream-body', { status: response.status, reason: 'invalid-json', bodyChars: body.length })
     throw new RemoteError('upstream-body', '翻译接口返回的内容不是合法 JSON', { reason: 'invalid-json' })
   }
   const translated = data?.choices?.[0]?.message?.content
   if (typeof translated !== 'string') {
-    diagnostic('translate.upstream-body', { status: response.status, reason: 'missing-content', body: excerpt(body) })
+    diagnostic('translate.upstream-body', { status: response.status, reason: 'missing-content', bodyChars: body.length })
     throw new RemoteError('upstream-body', '翻译接口没有返回文本', { reason: 'missing-content' })
   }
   return translated
@@ -180,7 +173,7 @@ class TranslatorController extends Service {
       if (!usableTranslation(translated)) {
         // Retry once as a single delimited user message: without a system prompt there is nothing
         // the model can echo, which is what the instructions above are there to prevent.
-        diagnostic('translate.echo', { chars: chunk.length, echoed: excerpt(translated, 120) })
+        diagnostic('translate.echo', { chars: chunk.length, echoedChars: translated.length })
         translated = unwrapDelimited(await requestTranslation(api, base, bareMessages(targetName, chunk, terms), signal))
         if (!usableTranslation(translated)) throw new RemoteError('translation-echo', '翻译接口把提示词回显成了译文，这一句没有可用译文', {})
       }

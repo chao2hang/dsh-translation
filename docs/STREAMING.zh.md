@@ -50,8 +50,8 @@
 | `sensevoice/models/silero/silero_vad.onnx` | 断句模型（`a35ebf52…`），0.8s 静音算一句 |
 | `eval-models/vosk-model-small-en-us-0.15/` | 英文草稿模型（`am/final.mdl` 必须存在） |
 | `eval-models/whisper/model.bin` | 英文校正模型（Systran/faster-whisper-small） |
-| `translation-api.json` | 翻译接口地址、模型 ID 与 API Key（明文，见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)） |
-| `logs/diagnostic.jsonl` | 诊断日志，超过 512 KiB 滚动为 `diagnostic.jsonl.1`；只记生命周期字段、状态码和截断后的响应体，不记音频 |
+| `translation-api.json` | 翻译接口地址、模型 ID 与 DPAPI 加密的 API Key（见 [API-KEY-STORAGE.md](API-KEY-STORAGE.md)） |
+| `logs/diagnostic.jsonl` | 诊断日志，超过 512 KiB 滚动为 `diagnostic.jsonl.1`；只记生命周期字段、状态码和响应字符数，不记音频、正文或凭据 |
 
 开始识别时缺少 venv 或所需模型，插件会自动运行对应脚本，完成后继续启动识别。粤语模型是可选的：缺 `sensevoice/models/sensevoice-onnx/model.int8.onnx` 时不报错，`auto:zh-CN` 静默回退到双语模型。
 
@@ -61,7 +61,7 @@
 - 已经采集时停止：先停流并给识别进程最多 10 秒收尾（把最后一句定稿、关闭 Whisper 校正队列），超时直接结束子进程；如果收尾途中面板已经卸载，则立即结束，不再等满 10 秒。
 - 面板被销毁、remote 断开、桌面端关闭等没有 UI 可以接收结果的场景，宿主立即结束后台进程；客户端心跳 60 秒没有续约也会触发停止。因此放弃界面不会留下仍在录音的进程。
 - 本机不写录音文件：插件没有「保存录音」开关，也不会创建 `recordings/`。会议记录只保存在面板的「最近会议记录」（localStorage，最多 8 场、每场 200 条定稿），导出/复制也只包含定稿文本；清空面板不会删除已导出的文件。
-- 音频只在本机识别进程内处理；只有定稿文本会发往「翻译接口」里配置的地址。翻译失败按稳定错误码给出摘要（`text-too-long`、`upstream-timeout`、`upstream-status`、`upstream-body`、`upstream-network`），上游响应体只写诊断日志，不回显到界面。
+- 音频只在本机识别进程内处理；只有定稿文本会发往「翻译接口」里配置的地址。翻译失败按稳定错误码给出摘要（`text-too-long`、`upstream-timeout`、`upstream-status`、`upstream-body`、`upstream-network`），上游响应体既不写诊断日志也不回显到界面。
 
 ## 开发验证
 

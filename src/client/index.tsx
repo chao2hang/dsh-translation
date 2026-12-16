@@ -617,6 +617,9 @@ class ResultValue {
           }
           return true;
         }
+        if (sessions?.some(s => s.setupWaiting)) {
+          await rpc('streamSetupCancel').catch(() => {});
+        }
         return false;
       };
 
@@ -1314,8 +1317,13 @@ class ResultValue {
           mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
           const all = activeStreams.slice();
           const r = remote;
+          if (all.some(s => s.setupWaiting) && r) {
+            void r.translator.streamSetupCancel().catch(() => {});
+          }
           // Last write of the session, so translations finished after the final still persist (B1).
           if (all.some(s => !s.preview && s.started) && sessionKey) syncStreamHistory(true); else flushStreamHistory();
+          clearTimeout(switchTimer);
+          clearTimeout(historyTimer);
           clearTimeout(textAutoTimer);
           textAbort?.abort();
           for (const s of all) {

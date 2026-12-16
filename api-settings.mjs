@@ -2,19 +2,25 @@ import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isProtectedSecret, protectSecret, unprotectSecret } from './secret-store.mjs';
 
 /**
- * Translation endpoint settings. The API key is stored as plain JSON at this
- * path (see docs/API-KEY-STORAGE.md). There is no OS-level secret store here:
- * file permissions are advisory on Windows and any process running as the user
- * can read the key.
- *
- * TODO(security): move the key to a per-user protected store (Windows DPAPI
- * via CryptProtectData, or keytar/Windows Credential Manager) and keep only the
- * non-secret base/model in JSON. That needs a dependency decision, so this
- * round only makes the plaintext storage explicit and keeps failures actionable.
+ * Translation endpoint settings. The API key is encrypted with Windows DPAPI
+ * (current-user scope) before it reaches disk; base/model/backend remain plain
+ * JSON. Legacy plaintext files are migrated on the first read.
  */
 export const settingsFile = join(homedir(), '.dsh', 'translator', 'translation-api.json');
+
+async function writeSettingsFile(file, value) {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+    await rename(temp, file);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
 
 /** Only these backends exist: the user's own OpenAI-compatible endpoint, or Youdao. */
 export function backendOf(value, fallback = 'custom') {
@@ -41,7 +47,20 @@ export async function readApi(defaults, file = settingsFile) {
     // Syntactically valid but not a settings object (e.g. `null` or `{}`): same recovery.
     throw new Error(`翻译接口配置缺少 base/model 字段：${file}。请先备份该文件（例如改名为 ${file}.bak），再删除或重置它后重新保存配置。`);
   }
-  return { base: parsed.base, model: parsed.model, key: typeof parsed.key === 'string' ? parsed.key : '', backend: backendOf(parsed.backend, backend) };
+  let key = typeof parsed.key === 'string' ? parsed.key : '';
+  if (isProtectedSecret(key)) {
+    try { key = await unprotectSecret(key); }
+    catch (error) {
+      throw new Error(`无法解密翻译接口密钥：${file}（${error?.message || error}）。请确认当前 Windows 用户与保存密钥时一致，或备份并重置该配置后重新保存。`);
+    }
+  } else if (key) {
+    // Upgrade old plaintext settings in place. If the migration cannot be written, keep the
+    // readable legacy key rather than breaking translation: the next successful save protects it.
+    try {
+      await writeSettingsFile(file, { ...parsed, key: await protectSecret(key) });
+    } catch {}
+  }
+  return { base: parsed.base, model: parsed.model, key, backend: backendOf(parsed.backend, backend) };
 }
 
 /**
@@ -82,7 +101,7 @@ export async function saveApi(current, draft, file = settingsFile) {
     model = modelInput;
     key = draft.clear ? '' : keyInput || (same ? current.key : '');
   }
-  const next = { base, model, key, backend };
+  const next = { base, model, key: key ? await protectSecret(key) : '', backend };
   // Refuse to clobber a file that exists but cannot be parsed: the caller reached
   // this point without readApi(), and overwriting would destroy the user's only copy.
   let existing;
@@ -92,9 +111,8 @@ export async function saveApi(current, draft, file = settingsFile) {
     try { JSON.parse(existing); }
     catch { throw new Error(`翻译接口配置已损坏，未覆盖：${file}。请先备份该文件（例如改名为 ${file}.bak），再删除或重置它后重新保存配置。`); }
   }
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${randomUUID()}.tmp`;
-  try { await writeFile(temp, JSON.stringify(next), {mode:0o600, flag:'wx'}); await rename(temp, file); }
-  finally { await rm(temp, {force:true}); }
-  return next;
+  await writeSettingsFile(file, next);
+  // Callers and the settings UI still need the in-memory plaintext to compare/change it;
+  // only the persisted copy is encrypted.
+  return { base, model, key, backend };
 }

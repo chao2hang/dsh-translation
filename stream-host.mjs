@@ -194,6 +194,7 @@ export class StreamingHost {
     try{
       if(process.platform==='win32'&&child.pid){
         const killer=spawn('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});
+        killer.on('error',()=>{});
         killer.unref?.();
       }else child.kill?.();
     }catch{}
@@ -461,7 +462,6 @@ export class StreamingHost {
     if(s.ended){
       clearInterval(s.watch);clearTimeout(s.kill);s.kill=undefined;
       for(const k of Object.keys(this.slots))if(this.slots[k]===s)this.slots[k]=null;
-      for(const k of Object.keys(this.retired))if(this.retired[k]===s)this.retired[k]=null;
     }
     return result;
   }

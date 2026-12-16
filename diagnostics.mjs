@@ -3,8 +3,8 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 const dir=join(homedir(),'.dsh','translator','logs');
 const file=join(dir,'diagnostic.jsonl');
-// Only call with classified lifecycle fields. Upstream response bodies must be passed as a
-// bounded, whitespace-collapsed excerpt (see excerpt() in index.js), never verbatim.
+// Only call with classified lifecycle fields and bounded metadata (sizes, codes, statuses).
+// Never pass upstream response bodies, translated text, audio, API keys, cookies or tokens.
 export function diagnostic(event,fields={}) {
   try {
     mkdirSync(dir,{recursive:true});

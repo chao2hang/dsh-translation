@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCipheriv, createHash, randomBytes} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {createServer as createTcpServer} from 'node:net';
-import {classicSignedParams, decodeClassicPayload, decryptCookieValue, md5, parseClassicTranslation, parseEvents, pointSigned, readClientCredentials, readCookieHeader, realtimeLanguage, scanLocalStorageJson, scanLocalStorageToken, signedParams, sqliteTableRows, upstreamText} from '../youdao.mjs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {classicSignedParams, decodeClassicPayload, decryptCookieValue, md5, parseClassicTranslation, parseEvents, pointSigned, readClientCredentials, readCookieHeader, readSession, realtimeLanguage, scanLocalStorageJson, scanLocalStorageToken, signedParams, sqliteTableRows, upstreamText, writeSession} from '../youdao.mjs';
 
 test('signatures keep the two Youdao schemes apart', () => {
   // luna (translate_llm) signs every non-empty field, so pointParam lists the given fields plus key.
@@ -171,4 +173,34 @@ test('classic responses decrypt with md5-derived AES material and flatten to one
   assert.equal(decodeClassicPayload('not base64###', aesKey, aesIv), '');
   assert.equal(parseClassicTranslation('{"code":50}'), '');
   assert.equal(parseClassicTranslation(JSON.stringify({code: 0, translateResult: [[{tgt: '第一段'}], [{tgt: '第二段'}]]})), '第一段\n第二段');
+});
+
+test('the Youdao session is encrypted at rest and old plaintext sessions migrate', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mt-youdao-session-'));
+  const file = join(dir, 'youdao-session.json');
+  const session = {cookie: 'DICT_SESS=secret-cookie', token: 'secret-token', phone: '13800000000', vip: 'VIP', source: 'client', savedAt: 1};
+  try {
+    await writeSession(session, file);
+    const protectedRaw = await readFile(file, 'utf8');
+    assert.match(protectedRaw, /^dpapi:v1:/);
+    assert.equal(protectedRaw.includes('secret-cookie'), false);
+    assert.equal(protectedRaw.includes('secret-token'), false);
+    assert.deepEqual(await readSession(file), session);
+
+    await writeFile(file, JSON.stringify(session), 'utf8');
+    assert.deepEqual(await readSession(file), session);
+    assert.match(await readFile(file, 'utf8'), /^dpapi:v1:/);
+
+    await writeFile(file, 'dpapi:v1:not-valid-base64%%%', 'utf8');
+    assert.equal(await readSession(file), null);
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('a truncated SQLite header is rejected without throwing', () => {
+  const truncated = Buffer.alloc(120);
+  Buffer.from('SQLite format 3\0').copy(truncated);
+  truncated.writeUInt16BE(4096, 16);
+  assert.equal(sqliteTableRows(truncated, 'cookies'), null);
 });

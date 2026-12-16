@@ -7,8 +7,9 @@
  * credentials are then replayed against the same AI translation endpoints the client
  * calls (`luna-ai.youdao.com/translate_llm/*`).
  *
- * The credential file is plain JSON under ~/.dsh/translator (same storage policy as the
- * custom endpoint key, see docs/API-KEY-STORAGE.md); it never leaves this machine.
+ * The credential file is encrypted with Windows DPAPI (current-user scope) under
+ * ~/.dsh/translator (same storage policy as the custom endpoint key, see
+ * docs/API-KEY-STORAGE.md); it never leaves this machine in plaintext.
  *
  * Since 11.3.30 the client only opens its CEF debug port for accounts on Youdao's own
  * server-side whitelist, so for most installs DevToolsActivePort never appears. The same
@@ -25,6 +26,7 @@ import { request as httpsRequest } from 'node:https';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { isProtectedSecret, protectSecret, unprotectSecret } from './secret-store.mjs';
 
 export class YoudaoError extends Error {
   constructor(code, message) {
@@ -356,28 +358,45 @@ function pickCookies(cookies) {
  * b-trees, follows overflow chains, and decodes records; indexes and free lists are ignored.
  */
 function sqliteVarint(bytes, offset) {
+  sqliteRequire(bytes, offset, 1);
   let value = 0;
   for (let index = 0; index < 8; index += 1) {
+    sqliteRequire(bytes, offset + index, 1);
     const byte = bytes[offset + index];
     value = value * 0x80 + (byte & 0x7f);
     if ((byte & 0x80) === 0) return { value, next: offset + index + 1 };
   }
+  sqliteRequire(bytes, offset + 8, 1);
   return { value: value * 0x100 + bytes[offset + 8], next: offset + 9 };
+}
+
+function sqliteRequire(bytes, offset, size = 1) {
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || offset + size > bytes.length) {
+    throw new RangeError('SQLite 数据越界');
+  }
 }
 
 function sqliteSerialValue(bytes, offset, type) {
   if (type === 0) return { value: null, next: offset };
   if (type >= 1 && type <= 6) {
     // Type 6 is a 64-bit integer: readUIntBE caps at 6 bytes, so it goes through BigInt.
-    if (type === 6) return { value: Number(bytes.readBigUInt64BE(offset, 8)), next: offset + 8 };
+    if (type === 6) {
+      sqliteRequire(bytes, offset, 8);
+      return { value: Number(bytes.readBigUInt64BE(offset, 8)), next: offset + 8 };
+    }
     const size = [1, 2, 3, 4, 6][type - 1];
+    sqliteRequire(bytes, offset, size);
     return { value: bytes.readUIntBE(offset, size), next: offset + size };
   }
-  if (type === 7) return { value: bytes.readDoubleBE(offset), next: offset + 8 };
+  if (type === 7) {
+    sqliteRequire(bytes, offset, 8);
+    return { value: bytes.readDoubleBE(offset), next: offset + 8 };
+  }
   if (type === 8) return { value: 0, next: offset };
   if (type === 9) return { value: 1, next: offset };
   if (type >= 12) {
     const size = type % 2 === 0 ? (type - 12) / 2 : (type - 13) / 2;
+    sqliteRequire(bytes, offset, size);
     const raw = bytes.subarray(offset, offset + size);
     return { value: type % 2 === 0 ? Buffer.from(raw) : raw.toString('utf8'), next: offset + size };
   }
@@ -387,10 +406,12 @@ function sqliteSerialValue(bytes, offset, type) {
 function sqliteRecord(bytes, offset) {
   const header = sqliteVarint(bytes, offset);
   const body = offset + header.value;
+  sqliteRequire(bytes, offset, header.value);
   const types = [];
   let cursor = header.next;
   while (cursor < body) {
     const next = sqliteVarint(bytes, cursor);
+    if (next.next > body) throw new RangeError('SQLite 记录头无效');
     types.push(next.value);
     cursor = next.next;
   }
@@ -405,45 +426,63 @@ function sqliteRecord(bytes, offset) {
 }
 
 function sqlitePayload(bytes, start, size, pageSize, usable) {
+  if (!Number.isSafeInteger(size) || size < 0 || pageSize <= 0 || usable <= 35) throw new RangeError('SQLite 负载无效');
   const maxLocal = usable - 35;
-  if (size <= maxLocal) return sqliteRecord(bytes, start);
+  if (size <= maxLocal) {
+    sqliteRequire(bytes, start, size);
+    return sqliteRecord(bytes, start);
+  }
   // A payload larger than one page continues on an overflow chain: four bytes of next-page
   // number followed by data, repeated on every page until the record is complete.
   const minLocal = Math.floor(((usable - 12) * 32) / 255) - 23;
   let local = minLocal + (size - minLocal) % (usable - 4);
   if (local > maxLocal) local = minLocal;
+  sqliteRequire(bytes, start, local);
   const parts = [bytes.subarray(start, start + local)];
   let remaining = size - local;
+  sqliteRequire(bytes, start + local, 4);
   let page = bytes.readUInt32BE(start + local);
   const seen = new Set();
   while (page && remaining > 0 && !seen.has(page) && seen.size < 64) {
     seen.add(page);
     const overflow = (page - 1) * pageSize;
     const take = Math.min(remaining, usable - 4);
+    sqliteRequire(bytes, overflow, 4 + take);
     parts.push(bytes.subarray(overflow + 4, overflow + 4 + take));
     remaining -= take;
     page = bytes.readUInt32BE(overflow);
   }
+  if (remaining > 0) throw new RangeError('SQLite 溢出链不完整');
   return sqliteRecord(Buffer.concat(parts), 0);
 }
 
-function sqliteWalkTable(bytes, pageNumber, pageSize, usable, rows) {
+function sqliteWalkTable(bytes, pageNumber, pageSize, usable, rows, seen = new Set(), depth = 0) {
+  if (depth > 64 || !Number.isSafeInteger(pageNumber) || pageNumber < 1 || seen.has(pageNumber)) return;
+  seen.add(pageNumber);
   const base = (pageNumber - 1) * pageSize;
   if (base < 0 || base >= bytes.length) return;
   const headerOffset = pageNumber === 1 ? base + 100 : base;
+  sqliteRequire(bytes, headerOffset, 12);
   const type = bytes[headerOffset];
   const cellCount = bytes.readUInt16BE(headerOffset + 3);
   if (type === 0x05) {
     for (let index = 0; index < cellCount; index += 1) {
-      const cell = base + bytes.readUInt16BE(headerOffset + 12 + index * 2);
-      sqliteWalkTable(bytes, bytes.readUInt32BE(cell), pageSize, usable, rows);
+      const pointerOffset = headerOffset + 12 + index * 2;
+      if (pointerOffset + 2 > bytes.length) break;
+      const cell = base + bytes.readUInt16BE(pointerOffset);
+      sqliteRequire(bytes, cell, 4);
+      sqliteWalkTable(bytes, bytes.readUInt32BE(cell), pageSize, usable, rows, seen, depth + 1);
     }
-    sqliteWalkTable(bytes, bytes.readUInt32BE(headerOffset + 8), pageSize, usable, rows);
+    const right = bytes.readUInt32BE(headerOffset + 8);
+    sqliteWalkTable(bytes, right, pageSize, usable, rows, seen, depth + 1);
     return;
   }
   if (type !== 0x0d) return;
   for (let index = 0; index < cellCount; index += 1) {
-    const cell = base + bytes.readUInt16BE(headerOffset + 8 + index * 2);
+    const pointerOffset = headerOffset + 8 + index * 2;
+    if (pointerOffset + 2 > bytes.length) break;
+    const cell = base + bytes.readUInt16BE(pointerOffset);
+    sqliteRequire(bytes, cell, 1);
     const size = sqliteVarint(bytes, cell);
     const rowid = sqliteVarint(bytes, size.next);
     // One undecodable cell (a torn page at the tail, an unexpected record) must not take
@@ -482,14 +521,19 @@ export function sqliteTableRows(bytes, tableName) {
   const pageSize = declared === 1 ? 65536 : declared;
   if (![512, 1024, 2048, 4096, 8192, 16384, 32768, 65536].includes(pageSize)) return null;
   const usable = pageSize - bytes[20];
+  if (usable <= 35) return null;
   const master = [];
-  sqliteWalkTable(bytes, 1, pageSize, usable, master);
+  try { sqliteWalkTable(bytes, 1, pageSize, usable, master); }
+  catch { return null; }
   const entry = master.find(row => row[0] === 'table' && row[1] === tableName);
   if (!entry) return null;
   const columns = sqliteCreateColumns(String(entry[4] ?? ''));
   if (!columns) return null;
+  const rootPage = Number(entry[3]);
+  if (!Number.isSafeInteger(rootPage) || rootPage < 1) return null;
   const rows = [];
-  sqliteWalkTable(bytes, entry[3], pageSize, usable, rows);
+  try { sqliteWalkTable(bytes, rootPage, pageSize, usable, rows); }
+  catch { return null; }
   return { columns, rows };
 }
 
@@ -755,14 +799,19 @@ function membershipLabel(rawVipInfo) {
 
 /* ---------- credential file ---------- */
 
-async function readSession() {
+export async function readSession(file = sessionFile) {
   let raw;
-  try { raw = await readFile(sessionFile, 'utf8'); }
+  try { raw = await readFile(file, 'utf8'); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const protectedSession = isProtectedSecret(raw.trim());
+  if (protectedSession) {
+    try { raw = await unprotectSecret(raw.trim()); }
+    catch { return null; }
+  }
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed.cookie !== 'string' || !parsed.cookie) return null;
-    return {
+    const session = {
       cookie: parsed.cookie,
       token: typeof parsed.token === 'string' ? parsed.token : '',
       phone: typeof parsed.phone === 'string' ? parsed.phone : '',
@@ -770,6 +819,11 @@ async function readSession() {
       source: parsed.source === 'manual' ? 'manual' : 'client',
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
     };
+    if (!protectedSession) {
+      // Upgrade legacy plaintext sessions without making a failed migration log the user out.
+      try { await writeSession(session, file); } catch {}
+    }
+    return session;
   } catch { return null; }
 }
 
@@ -780,24 +834,25 @@ async function readSession() {
  * inherited ACL in place rather than locking the user out of their own file.
  */
 async function restrictToCurrentUser(path) {
-  if (process.platform !== 'win32') return;
+  if (process.platform !== 'win32') return true;
   const account = process.env.USERNAME;
-  if (!account) return;
-  await new Promise(resolve => {
+  if (!account) return false;
+  return await new Promise(resolve => {
     const child = spawn('icacls', [path, '/inheritance:r', '/grant:r', `${account}:F`], { windowsHide: true, stdio: 'ignore' });
-    child.on('error', () => resolve());
-    child.on('close', () => resolve());
+    child.on('error', () => resolve(false));
+    child.on('close', code => resolve(code === 0));
   });
 }
 
-async function writeSession(session) {
-  await mkdir(dirname(sessionFile), { recursive: true, mode: 0o700 });
-  const temp = `${sessionFile}.${randomBytes(6).toString('hex')}.tmp`;
+export async function writeSession(session, file = sessionFile) {
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify(session), { mode: 0o600, flag: 'wx' });
-    await rename(temp, sessionFile);
+    const protectedValue = await protectSecret(JSON.stringify(session));
+    await writeFile(temp, protectedValue, { mode: 0o600, flag: 'wx' });
+    await rename(temp, file);
   } finally { await rm(temp, { force: true }); }
-  await restrictToCurrentUser(sessionFile);
+  await restrictToCurrentUser(file);
 }
 
 /* ---------- Youdao account + endpoints ---------- */
@@ -1091,7 +1146,7 @@ export async function youdaoStatus() {
     return describe(session, true);
   } catch (error) {
     return {
-      ...describe(null, true),
+      ...describe(null, running),
       error: error instanceof YoudaoError ? error.message : (lastAutoError || '读取有道登录状态失败'),
     };
   }
@@ -1184,8 +1239,11 @@ export async function openClient() {
   }
   if (await clientRunning()) return { opened: true, alreadyRunning: true };
   try {
-    const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
-    child.unref();
+    await new Promise((resolve, reject) => {
+      const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.on('error', reject);
+      child.once('spawn', () => { child.unref(); resolve(); });
+    });
   } catch (error) {
     throw new YoudaoError('yd-client-launch', `无法启动有道词典：${error?.message || error}`);
   }

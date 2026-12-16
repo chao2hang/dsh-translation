@@ -66,12 +66,12 @@ How the Youdao backend works:
 
 1. "读取有道登录状态" first makes the Host read `.youdao.com` cookies and `localStorage.ydtoken` through the client's CEF debug port (`%LOCALAPPDATA%\Yodao\DeskDict\dict.cache\DevToolsActivePort`), then confirms the account through `accountinfo`.
 2. Since client 11.3.30 Youdao only opens that debug port for accounts on its own server-side whitelist, so on ordinary installs `DevToolsActivePort` never appears. When the debug port cannot be read, the Host falls back to the same credentials on disk in the client's CEF profile: DPAPI unwraps the master key from `Local State`, AES-GCM decrypts the cookie database, and `ydtoken` is scanned out of localStorage's leveldb — all locally. The client locks the cookie store exclusively while it runs, so the "读取有道登录状态" button briefly stops YoudaoDict for the read and relaunches it right after; automatic paths such as translation never restart the client and instead point at that button.
-3. Credentials are cached in `~/.dsh/translator/youdao-session.json`. Translation exchanges them for a short-lived signing key against `luna-ai.youdao.com`'s `translate_llm` endpoints; on 401/403 it re-reads the client credentials once and retries.
+3. Credentials are cached in `~/.dsh/translator/youdao-session.json` as a Windows DPAPI (current-user) blob. Translation exchanges them for a short-lived signing key against `luna-ai.youdao.com`'s `translate_llm` endpoints; on 401/403 it re-reads the client credentials once and retries.
 4. If the client is not running or not signed in the panel says so; "打开有道词典" launches it, and the user presses "读取有道登录状态" again after signing in. When both read paths fail, cookies and `ydtoken` can be pasted manually.
 5. The Youdao backend prefers the LLM engine (AI translation), but free accounts only get a handful of LLM uses per day; when the quota is exhausted (601 无可用次数) it switches to the classic YNMT engine the web translator serves (no such limit) and stops probing the LLM quota for 30 minutes. Both engines translate finalised text only and inject no glossary or context hints (the APIs have no such parameters); the glossary keeps applying to the custom endpoint. Recognition output is still normalised against the glossary for both engines.
 6. Reading the client login state is bounded: the client windows are probed in parallel and the whole read gives up after 8 s, and a handshake that stalls is reset instead of left half-open. The meeting toolbar shows the remaining Youdao realtime minutes when fewer than 60 are left.
 
-The panel's 翻译接口 tab reads and writes the effective values. They live in `~/.dsh/translator/translation-api.json` as plaintext JSON, including the key — see [API-KEY-STORAGE.md](API-KEY-STORAGE.md) for the location, the Windows limitation and the `TODO(security)` plan (DPAPI/keytar).
+The panel's 翻译接口 tab reads and writes the effective values. They live in `~/.dsh/translator/translation-api.json`; `base`/`model`/`backend` are plain JSON and the API key is a Windows DPAPI (current-user) blob. See [API-KEY-STORAGE.md](API-KEY-STORAGE.md) for migration and failure handling.
 
 A corrupt settings file is never replaced silently: reading it fails with the file path and a backup/reset instruction, and saving refuses to overwrite it until it is backed up or removed.
 
@@ -101,9 +101,9 @@ Files under `~/.dsh/translator/`:
 | `sensevoice/models/silero/silero_vad.onnx` | endpointing model (`a35ebf52…`): a 0.55 s pause ends a sentence |
 | `eval-models/vosk-model-small-en-us-0.15/` | English draft model (`am/final.mdl` required) |
 | `eval-models/whisper/model.bin` | English correction model (Systran/faster-whisper-small) |
-| `translation-api.json` | translation endpoint settings, including the plaintext API key and backend choice |
-| `youdao-session.json` | cached Youdao credentials (plaintext cookies / ydtoken) |
-| `logs/diagnostic.jsonl` | rolling diagnostic log (512 KiB, then `.1`); lifecycle fields, status codes and a truncated response excerpt only — no audio |
+| `translation-api.json` | translation endpoint settings and backend choice; API key is DPAPI-encrypted |
+| `youdao-session.json` | cached Youdao credentials in a DPAPI-encrypted blob |
+| `logs/diagnostic.jsonl` | rolling diagnostic log (512 KiB, then `.1`); lifecycle fields, status codes and response character counts only — no audio, text or credentials |
 
 Starting a session with a missing venv or required model automatically runs the matching setup and continues afterwards. The Cantonese model is optional: without `sensevoice/models/sensevoice-onnx/model.int8.onnx`, `auto:zh-CN` silently falls back to the bilingual Zipformer instead of failing — Cantonese quality just returns to the old level.
 
@@ -122,6 +122,6 @@ Starting a session with a missing venv or required model automatically runs the 
 - Cancelling during startup does not open the microphone: the worker watches for the stop command before loading models, re-checks it before opening each device and again before starting capture.
 - Stopping a running session stops the streams and gives the worker up to 10 seconds to flush the last sentence, then kills it; if the panel unmounts during that flush, the grace window is dropped and the worker is killed at once. Unmount, remote loss, panel disposal and the 60-second heartbeat lease kill the child immediately, so abandoning the UI cannot leave a recording process.
 - Meeting history stays in the panel (localStorage, 8 sessions × 200 finalized rows). Clearing it does not delete exported files.
-- Translation failures surface as stable codes with a short summary (`text-too-long`, `upstream-timeout`, `upstream-status`, `upstream-body`, `upstream-network`, `translation-echo`); the upstream response body goes to `logs/diagnostic.jsonl` only and is never echoed into the UI.
+- Translation failures surface as stable codes with a short summary (`text-too-long`, `upstream-timeout`, `upstream-status`, `upstream-body`, `upstream-network`, `translation-echo`); the upstream response body is never logged or echoed into the UI (only its character count is recorded in diagnostics).
 - Three guards protect the translation itself: a fragment with no letters (digits, punctuation) is returned as-is without a request; a fragment longer than 480 characters is split at sentence boundaries and translated in pieces (the endpoint answers long degraded input with HTTP 524); a translation that matches prompt text (`只返回` / `保留名称` / `消歧义`, `Return only … translation`) is retried once as a single delimited user message, and reported as `translation-echo` and dropped if it still matches, so the prompt is never shown as a translation.
 - Two consecutive finals with identical text from the same source are collapsed into one (only when the text is at least 12 characters, so short answers like "No" still come through), which removes the duplicate rows left by the forced 16 s cut overlapping an endpoint.

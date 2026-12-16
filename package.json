@@ -1,6 +1,6 @@
 {
   "name": "dsh-translation",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "type": "module",
   "description": "Meeting translation for DeepSeek Harness: live captions from local audio, translated per sentence through a custom API or Youdao.",
   "repository": {
@@ -44,6 +44,7 @@
     "setup-stream.ps1",
     "setup-common.ps1",
     "api-settings.mjs",
+    "secret-store.mjs",
     "glossary.mjs",
     "client.js",
     "cordis.patch.yml",

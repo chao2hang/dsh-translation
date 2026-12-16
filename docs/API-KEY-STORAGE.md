@@ -9,24 +9,25 @@ The translation endpoint settings live in one file:
 Shape:
 
 ```json
-{ "base": "https://translation.example.com/v1", "model": "Hy-MT2-1.8B", "key": "<api key>", "backend": "custom" }
+{ "base": "https://translation.example.com/v1", "model": "Hy-MT2-1.8B", "key": "dpapi:v1:<base64>", "backend": "custom" }
 ```
 
 `backend` is `custom` (the endpoint above) or `youdao`. Saving with `youdao` leaves `base`/`model`/`key` untouched and skips endpoint validation, so switching back and forth does not lose the configured endpoint.
 
 The Youdao backend keeps its own cache at `%USERPROFILE%\.dsh\translator\youdao-session.json`:
 
-```json
-{ "cookie": "DICT_SESS=…; DICT_LOGIN=…", "token": "<ydtoken>", "phone": "…", "vip": "SVIP", "source": "client", "savedAt": 1765000000000 }
-```
+The file is a `dpapi:v1:<base64>` DPAPI blob (current-user scope), not plain JSON; legacy plaintext
+session files are migrated in place on first read.
 
-## What protects it today
+## What protects it
 
-- The directory is created with mode `0700` and the file is written with mode `0600` through a temp file plus atomic rename, so a crash cannot leave a half-written file.
-- On Windows those POSIX modes are advisory, so after each write the Host also runs `icacls <file> /inheritance:r /grant:r "<user>:F"` (best-effort: a failure keeps the inherited ACL instead of locking the file). The result names only the signed-in user, `SYSTEM` and `Administrators`. Any process running as the same user — other plugins, backup tools and some indexing/AV agents — can still read the key, so do not place this directory on a synced or shared drive, and do not include it in a backup you share.
+- The API key is encrypted with Windows DPAPI (`ProtectedData.Protect`, `CurrentUser` scope) before it is written; the JSON file contains `dpapi:v1:<base64>` rather than the key. Only the same Windows user on the same machine can decrypt it; copying the file alone does not reveal the key.
+- Legacy plaintext `key` values are encrypted in place on first read. If that migration cannot be written, the in-memory key is still returned so translation keeps working; the next successful save writes the protected form.
+- The directory is created with mode `0700` and files with mode `0600` through a temp file plus atomic rename, so a crash cannot leave a half-written file.
+- On Windows those POSIX modes are advisory, so after each Youdao session write the Host also runs `icacls <file> /inheritance:r /grant:r "<user>:F"` (best-effort: a failure keeps the inherited ACL instead of locking the file). The result names only the signed-in user, `SYSTEM` and `Administrators`. Any process running as the same user — other plugins, backup tools and some indexing/AV agents — can still read decrypted data while the user is logged in, so do not place this directory on a synced or shared drive, and do not include it in a backup you share.
 - The file is only read by the Host process (`api-settings.mjs`) when translating, reading or saving the panel's 翻译接口 tab. The key is never returned to the renderer: `apiSettings()` reports `hasKey` only.
-- `youdao-session.json` is written with the same modes and atomic rename. It does **not** contain a password: the Host reads the cookies the Youdao desktop client already holds (CEF DevTools endpoint) or receives them from the manual paste field, then validates them against `dict.youdao.com/login/acc/query/accountinfo`. Those cookies are equivalent to being signed in, so treat this file as a credential: it is only returned to the renderer as `phone`/`vip`/`connected`, never as the raw cookie or token. The same `icacls` tightening is applied to this file.
-- `logs/diagnostic.jsonl` never contains the key. Translation diagnostics record the HTTP status and a truncated response-body excerpt, never the request or the `Authorization` header.
+- `youdao-session.json` is protected with the same Windows DPAPI current-user scope and atomic write; it does **not** contain a password: the Host reads the cookies the Youdao desktop client already holds (CEF DevTools endpoint) or receives them from the manual paste field, then validates them against `dict.youdao.com/login/acc/query/accountinfo`. Those cookies are equivalent to being signed in, so treat this file as a credential: it is only returned to the renderer as `phone`/`vip`/`connected`, never as the raw cookie or token. Legacy plaintext sessions are migrated on read; if decryption fails the session is treated as absent and the user can reconnect.
+- `logs/diagnostic.jsonl` never contains the key, cookies, tokens, audio, request text or translation text. Translation diagnostics record bounded metadata only: HTTP status, reason code and character counts of upstream bodies.
 
 ## Failure handling
 
@@ -35,6 +36,7 @@ The Youdao backend keeps its own cache at `%USERPROFILE%\.dsh\translator\youdao-
 - Corrupt JSON: `readApi()` throws an actionable error naming the file and suggesting a backup (`translation-api.json.bak`) plus a reset. It never falls back to an empty config, because the next save would then silently replace the user's endpoint and key.
 - Valid JSON with the wrong shape (for example `null` or `{}`): the same actionable error, because a settings object needs string `base` and `model` fields.
 - `saveApi()` re-checks the existing file and refuses to overwrite a file that exists but cannot be parsed.
+- If a protected key cannot be decrypted (different Windows user, machine change, or corrupted DPAPI blob), reading the settings fails with an error naming the file and suggesting a backup/reset; saved plaintext is never silently substituted.
 
 Recovery: rename the file to `translation-api.json.bak`, reopen the panel's 翻译接口 tab, and save the settings again.
 
@@ -47,11 +49,7 @@ Recovery: rename the file to `translation-api.json.bak`, reopen the panel's 翻�
 - Credential reads are bounded: every client window is probed in parallel and the whole read gives up after 8 s, so a CEF window that stopped answering cannot hang the settings card. A failed handshake is reset (RST) instead of being left half-open.
 - A settings file that cannot be parsed no longer dead-ends the panel: `重置为默认配置` renames it to `translation-api.json.<timestamp>.bak` and restores the plugin defaults, so the damaged file is never overwritten and whatever key it held is kept.
 
-## TODO(security)
+## Platform note
 
-Plaintext JSON is a stopgap. The next step is to keep only `base`/`model` in JSON and store the key in a per-user protected store:
-
-- Windows DPAPI (`CryptProtectData` with the current user scope) via a small native call, or
-- `keytar` / Windows Credential Manager.
-
-Both need a dependency (or native binding) decision and a migration path for existing files, so it is not part of this round. Until then, treat the file as a secret: restrict its ACL if the machine has other interactive users, and rotate the key if it may have been copied.
+DPAPI is Windows-only. The plugin itself targets Windows (audio capture and Youdao client integration);
+on other platforms saving a protected key fails with a clear error rather than downgrading to plaintext.

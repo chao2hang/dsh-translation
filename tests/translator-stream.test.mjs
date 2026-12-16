@@ -84,6 +84,14 @@ test('session cursor is isolated, bounded replay recovers latest utterance and i
   assert.throws(()=>h.heartbeat('wrong'));
 });
 
+test('an ended session stays pollable until the next start replaces it',()=>{
+  const h=new StreamingHost();
+  const s={id:'done',seq:1,ended:true,events:[{seq:1,kind:'ended'}],levels:{},snapshot:new Map()};
+  h.retired.local=s;
+  assert.equal(h.poll({id:'done',after:0}).ended,true);
+  assert.equal(h.poll({id:'done',after:1}).ended,true);
+});
+
 function fakeWorker(){
   const child=new EventEmitter();
   const stdin=new PassThrough();
