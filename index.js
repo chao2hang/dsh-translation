@@ -282,7 +282,7 @@ mark('youdaoConnect')
 mark('youdaoConnectManual')
 mark('youdaoDisconnect')
 mark('youdaoOpenClient')
-for (const m of ['glossary','saveGlossary','streamDevices','streamStart','streamHeartbeat','streamPoll','streamStop','streamSwitch']) mark(m)
+for (const m of ['glossary','saveGlossary','streamDevices','streamRuntime','streamPrepare','streamSetupCancel','streamStart','streamHeartbeat','streamPoll','streamStop','streamSwitch']) mark(m)
 
 /** Activate the translation controller. */
 export function apply(ctx, config) {

@@ -2,7 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
+import {readFileSync} from 'node:fs';
 import {StreamingHost, setupPlan} from '../stream-host.mjs';
+
+test('every client remote method is exposed by the host',()=>{
+  const client=readFileSync(new URL('../src/client/index.tsx',import.meta.url),'utf8');
+  const host=readFileSync(new URL('../index.js',import.meta.url),'utf8');
+  const contract=client.match(/Object\.fromEntries\(\[([\s\S]*?)\]\.map\(method => /)?.[1];
+  assert.ok(contract,'client remote contract not found');
+  const methods=[...contract.matchAll(/'([^']+)'/g)].map(m=>m[1]);
+  const marked=new Set([...host.matchAll(/mark\('([^']+)'\)/g)].map(m=>m[1]));
+  const loop=host.match(/for \(const m of \[([^\]]*)\]\) mark\(m\)/)?.[1]??'';
+  for(const method of loop.matchAll(/'([^']+)'/g)) marked.add(method[1]);
+  for(const method of methods) assert.ok(marked.has(method),`${method} is missing a host remote mark`);
+});
 
 test('stream host refuses missing and malformed device selections before capture',()=>{
   const host=new StreamingHost();
